@@ -1,0 +1,13 @@
+# 统一换行，避免 Windows 工作区把 sh 脚本写成 CRLF 后远端执行失败
+* text=auto eol=lf
+
+*.ps1   text eol=crlf
+*.psm1  text eol=crlf
+*.cmd   text eol=crlf
+*.bat   text eol=crlf
+*.sh    text eol=lf
+*.py    text eol=lf
+
+*.png   binary
+*.jpg   binary
+*.zip   binary

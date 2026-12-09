@@ -1,0 +1,151 @@
+name: validate
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  skill:
+    name: Validate skill package
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Validate SKILL.md frontmatter
+        shell: python
+        run: |
+          import pathlib, re, sys
+
+          root = pathlib.Path("skills")
+          skills = [p for p in root.iterdir() if p.is_dir()]
+          if not skills:
+              sys.exit("no skill directories found under skills/")
+
+          failed = False
+          for skill in skills:
+              md = skill / "SKILL.md"
+              if not md.is_file():
+                  print(f"FAIL {skill.name}: missing SKILL.md")
+                  failed = True
+                  continue
+
+              text = md.read_text(encoding="utf-8")
+              m = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n", text, re.S)
+              if not m:
+                  print(f"FAIL {skill.name}: no YAML frontmatter block")
+                  failed = True
+                  continue
+
+              fm = m.group(1)
+              fields = dict(
+                  re.findall(r"^([A-Za-z_][\w-]*):\s*(.+?)\s*$", fm, re.M)
+              )
+
+              if fields.get("name") != skill.name:
+                  print(f"FAIL {skill.name}: frontmatter name '{fields.get('name')}' != directory name")
+                  failed = True
+
+              desc = fields.get("description", "").strip()
+              if len(desc) < 40:
+                  print(f"FAIL {skill.name}: description too short ({len(desc)} chars)")
+                  failed = True
+
+              if fields.get("agent_created", "").lower() != "true":
+                  print(f"WARN {skill.name}: agent_created is not true")
+
+              body = text[m.end():]
+              if len(body.strip()) < 200:
+                  print(f"FAIL {skill.name}: body too short")
+                  failed = True
+
+              referenced = set(re.findall(r"`?((?:scripts|references)/[A-Za-z0-9_.\-]+)`?", body))
+              for rel in referenced:
+                  if not (skill / rel).is_file():
+                      print(f"FAIL {skill.name}: SKILL.md references missing file {rel}")
+                      failed = True
+
+              print(f"OK   {skill.name}: fields and references look sane")
+
+          sys.exit(1 if failed else 0)
+
+      - name: Parse PowerShell scripts
+        shell: pwsh
+        run: |
+          $failed = $false
+          $files = Get-ChildItem -Path $PWD -Recurse -File | Where-Object { $_.Extension -eq '.ps1' }
+          if (-not $files) { Write-Host 'no PowerShell files found'; exit 0 }
+          foreach ($f in $files) {
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errors) | Out-Null
+            if ($errors -and $errors.Count -gt 0) {
+              $failed = $true
+              Write-Host ("FAIL " + $f.FullName)
+              foreach ($e in $errors) { Write-Host ("      " + $e.Message + " (line " + $e.Extent.StartLineNumber + ")") }
+            } else {
+              Write-Host ("OK   " + $f.FullName)
+            }
+          }
+          if ($failed) { exit 1 }
+
+      - name: Compile Python helpers
+        shell: pwsh
+        run: |
+          $failed = $false
+          $files = Get-ChildItem -Path $PWD -Recurse -File |
+            Where-Object { $_.Extension -eq '.py' -and $_.FullName -notmatch '__pycache__' }
+          foreach ($f in $files) {
+            python -m py_compile $f.FullName
+            if ($LASTEXITCODE -ne 0) { $failed = $true; Write-Host ("FAIL " + $f.FullName) }
+            else { Write-Host ("OK   " + $f.FullName) }
+          }
+          if ($failed) { exit 1 }
+
+      - name: Check shell scripts stay LF
+        shell: python
+        run: |
+          import pathlib, sys
+          bad = []
+          for p in pathlib.Path(".").rglob("*.sh"):
+              if ".git" in p.parts:
+                  continue
+              if b"\r\n" in p.read_bytes():
+                  bad.append(str(p))
+          for p in bad:
+              print(f"FAIL {p}: CRLF line endings (breaks remote execution)")
+          sys.exit(1 if bad else 0)
+
+      - name: Scan for credential-shaped strings
+        shell: python
+        run: |
+          import pathlib, re, sys
+
+          patterns = {
+              "aliyun access key id": re.compile(r"LTAI[A-Za-z0-9]{12,}"),
+              "sts token": re.compile(r"STS\.[A-Za-z0-9]{20,}"),
+              "access key secret literal": re.compile(r'"access_key_secret"\s*:\s*"[^"]{8,}"'),
+              "oauth refresh token value": re.compile(r'"oauth_refresh_token"\s*:\s*"[^"]{8,}"'),
+          }
+          skip_ext = {".zip", ".png", ".jpg", ".gif", ".ico"}
+
+          hits = []
+          for p in pathlib.Path(".").rglob("*"):
+              if not p.is_file() or ".git" in p.parts or p.suffix.lower() in skip_ext:
+                  continue
+              try:
+                  text = p.read_text(encoding="utf-8", errors="ignore")
+              except OSError:
+                  continue
+              for label, rx in patterns.items():
+                  if rx.search(text):
+                      hits.append((str(p), label))
+
+          for path, label in hits:
+              print(f"FAIL {path}: looks like a committed {label}")
+          sys.exit(1 if hits else 0)

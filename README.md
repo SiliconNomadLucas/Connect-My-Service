@@ -1,0 +1,176 @@
+# Connect My Service
+
+> 让 Agent 用一句话接管你的阿里云 ECS —— 装插件、装 CLI、扫码登录、找到机器、体检，全程只有一次「扫一下」。
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-black.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-blue.svg)](#兼容性)
+[![Skill](https://img.shields.io/badge/type-agent%20skill-6f42c1.svg)](skills/aliyun-ecs-onboard/SKILL.md)
+
+---
+
+## 这是什么
+
+一个 **Agent Skill**（技能包），把「从零接上阿里云 ECS」这件事从二十几条命令压成一句话：
+
+> 「帮我连上我的服务器。」
+
+Agent 会自动完成：装 `dsh-workbench-ecs` 插件 → 装官方 Workbench CLI → 装阿里云 CLI → **扫码拿凭证** → 绑定 → 跨地域找实例 → 写入项目锚点 → 跑一次只读体检 → 把结果整理成一张表交给你。
+
+你全程只做一个动作：**用手机阿里云 App 扫一下屏幕上的二维码，点确认。**
+不用输账号密码，不用复制链接，不用粘贴 AccessKey，也不用记住实例 ID。
+
+如果电脑浏览器里已经有阿里云登录态，连扫码都省了。
+
+## 为什么不直接照着文档一步步做
+
+因为这条链路里有七个坑，每一个都能让人卡住半小时：
+
+| 坑 | 现象 | 本项目怎么处理 |
+|---|---|---|
+| 授权链接开成账号密码页 | 明明要扫码，打开的却要输用户名 | 包一层 `account.aliyun.com/login/login.htm?oauth_callback=<authorize url>` 才是扫码页 |
+| `Start-Process` 直接崩 | 报「字典已添加关键字 HTTPS_PROXY」 | 改用 `ProcessStartInfo`，不碰环境字典 |
+| 中文实例名把 JSON 打坏 | PowerShell 按 GBK 解码原生输出 | 脚本开头强制 `[Console]::OutputEncoding = UTF8` |
+| 多行脚本传不进去 | `workbench exec -c` 报未知 flag | base64 投递到远端再 `base64 -d \| sh` |
+| 临时 profile 抢走 current | 用户原有 profile 被切走 | 只配置 workbench 正在用的那个 profile |
+| CLI 超时谎报成功 | JSON 里 `exit_code: 0`，实际 124 | 插件 0.7.0+ 已修正；文档里标注别直接信 CLI |
+| 插件静默不加载 | 工具突然消失，宿主不报错 | 已知 `peerDependencies` 版本门，排障表第一条 |
+
+这些不是猜的，是实测出来的。
+
+## 快速开始
+
+### 前置条件
+
+- Windows 10 / 11，PowerShell 5.1+
+- 一个阿里云账号，手机装了**阿里云 App**（用于扫码）
+- 目标机器是 **Linux** 实例（Workbench CLI 只支持 Linux）
+- 无需管理员权限（阿里云 CLI 装在用户目录）
+
+### 安装技能
+
+```powershell
+git clone <this-repo> connect-my-service
+cd connect-my-service
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+`install.ps1` 会把 `skills/` 下的技能复制到 `~/.workbuddy/skills/`。装完**新开一个会话**，技能才会被加载。
+
+也可以手动复制：把 `skills/aliyun-ecs-onboard/` 整个目录拷进 `~/.workbuddy/skills/` 即可，目录名必须保持 `aliyun-ecs-onboard`。
+
+### 用起来
+
+直接说人话：
+
+```
+帮我连上我的服务器
+看看我服务器现在什么状态
+把 nginx 日志最后 100 行拉下来
+这台机器上装个 Docker
+```
+
+第一次会弹阿里云扫码页，扫一下就好。之后凭证自动续期，不再打扰你。
+
+## 它会做什么
+
+| 步骤 | 脚本 | 说明 |
+|---|---|---|
+| 1. 体检 | `doctor.ps1` | 找 dsh / workbench / aliyun 三件套、查插件版本、**用真实 API 调用**验证凭证是否可用 |
+| 2. 补齐 | `install.ps1` | 只装缺的：官方安装脚本 + 官方 zip + 插件装进每一个 dsh profile |
+| 3. 扫码 | `login.ps1` | 启动 OAuth、抓到授权链接、打开扫码页、轮询到凭证落盘 |
+| 4. 连接 | `connect.ps1` | 跨地域发现实例、写项目锚点、跑只读体检 |
+| 5. 交接 | — | 确认 11 个工具就位，输出实例信息表 |
+
+每个脚本只输出**一行 JSON**，Agent 按字段判断，不靠正则猜文本 —— 这是让自动化稳得住的关键。
+
+### 项目锚点
+
+连上之后会写一个文件，把「哪台机器」记在项目里：
+
+```json
+{
+  "prod": {
+    "instance_id": "i-xxxxxxxxxxxxxxxxx",
+    "region": "cn-shenzhen",
+    "name": "我的服务器",
+    "user": "root"
+  }
+}
+```
+
+路径：`<工作区>/.dsh/workbench-ecs/instances.json`。
+之后 Agent 调用工具时可以直接传锚点名 `prod`，插件自行解析成真实实例 ID 并补齐地域 —— 换个会话也不用重新问「你那台机器 ID 是多少」。
+
+## 连上之后能干什么
+
+插件提供 11 个工具，覆盖「检索 → 体检 → 执行 → 长任务 → 上传 → 发布 → 快照核对」：
+
+| 类别 | 工具 |
+|---|---|
+| 侦察 | `ecs_find` `ecs_list` |
+| 执行 | `ecs_exec` `ecs_log` `ecs_upload` `ecs_download` |
+| 体检与发布 | `ecs_diagnose` `ecs_deploy` `ecs_runbook` `ecs_snapshot` `ecs_session` |
+
+几个值得单独说的：
+
+- **不需要公网 IP**：走 Workbench 后端通道，只开内网的机器也能连。
+- **脚本零转义**：`ecs_exec { script }` 用 base64 投递，中文、`$`、反引号、heredoc 都不需要转义。
+- **`ecs_deploy` 带 assert / dry_run / from_step**：把「上传 → 执行 → 断言 → 读日志」写成一次调用，发布失败能说清哪条断言没过。
+- **`ecs_snapshot` 把回滚点当一等公民**：动手前采只读快照，动手后 diff 核对。
+
+详见 [`references/tools.md`](skills/aliyun-ecs-onboard/references/tools.md)。
+
+## 安全模型
+
+这个项目的立场：**便利不等于放权**。
+
+- **绝不要 AccessKey。** 凭证只通过 OAuth 扫码获得，或用你自己已配好的 RAM 角色。
+- **绝不在对话里回显凭证。** 不打印 `~/.aliyun/config.json`，不打印 token。
+- **破坏性命令 fail closed。** `rm -rf`、`reboot`、`mkfs`、`dd` 走审批守卫，拿不到明确放行一律拒绝 —— 这是保护，不是 bug。无人值守会话里它会直接拒，请把这类动作写成 runbook。
+- **只读护栏**：`read_only: true` 在执行前就拦下写操作，`ecs_diagnose` 默认开启。
+
+⚠️ **需要你知道的一点**：OAuth 授的是**你登录时的身份**。如果你用的是主账号，Agent 的权限就等于你在控制台的权限。长期在生产上用，建议收敛到一个只对特定实例有权限的 RAM 子账号 —— 策略模板在 [`references/credentials.md`](skills/aliyun-ecs-onboard/references/credentials.md)。
+
+**怎么撤销**：RAM 控制台 → 集成管理 → OAuth 应用 → `official-cli` → 移除身份。插件立刻失去云权限。
+
+安全问题请见 [SECURITY.md](SECURITY.md)。
+
+## 仓库结构
+
+```
+.
+├── skills/
+│   └── aliyun-ecs-onboard/          # 技能本体（原样可安装）
+│       ├── SKILL.md                 # 五步流程、红线、决策表
+│       ├── scripts/
+│       │   ├── doctor.ps1           # 环境体检 + 凭证探针
+│       │   ├── install.ps1          # 装 workbench / aliyun / 插件
+│       │   ├── login.ps1            # OAuth 扫码（start / check / cancel / bind）
+│       │   ├── connect.ps1          # 发现实例 + 锚点 + 体检
+│       │   ├── make_qr.py           # 兜底二维码渲染（segno）
+│       │   └── remote-health.sh     # 远端只读体检脚本
+│       └── references/
+│           ├── credentials.md       # 凭证模式、最小权限策略、撤销
+│           ├── troubleshooting.md   # 症状 → 原因 → 处置
+│           └── tools.md             # 11 个工具 + 护栏语义
+├── examples/prompts.md              # 真实提问示例与预期行为
+├── install.ps1                      # 把技能装进本地 skills 目录
+└── .github/workflows/validate.yml   # CI：校验 frontmatter、PS 语法、Python 语法
+```
+
+## 兼容性
+
+- **Windows only**：脚本是 PowerShell 5.1（不是 7 专属写法），依赖 Windows 注册表与 ACL 收紧。Linux/macOS 用户可以自己按 `SKILL.md` 的流程手搓，脚本不适用。
+- **只支持 Linux 实例**：Workbench CLI 的限制。
+- **依赖两个 CLI 的输出格式**：Workbench CLI 升级后，插件里的补丁可能失效 —— 装之前花十分钟看一遍 `lib/index.js` 是合理成本。
+- **分页有上限**：结果数正好等于 limit 时只给提示，不会自动翻页。用更细的过滤条件。
+
+## 相关
+
+- 插件本体：[`dsh-workbench-ecs`](https://github.com/nishuoyang/dsh-workbench-ecs)（MIT，单作者维护）
+- 官方文档：[使用 Workbench CLI 管理 ECS 实例](https://help.aliyun.com/zh/ecs/user-guide/use-workbench-cli-to-manage-ecs-instances)
+- 官方文档：[安装并配置 Workbench CLI 凭证](https://help.aliyun.com/zh/ecs/user-guide/install-and-configure-workbench-cli-credentials)
+
+## License
+
+[MIT](LICENSE)

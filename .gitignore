@@ -1,0 +1,45 @@
+# --- OS junk ---
+.DS_Store
+Thumbs.db
+desktop.ini
+ehthumbs.db
+
+# --- editors / IDEs ---
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+*~
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# --- Node ---
+node_modules/
+npm-debug.log*
+
+# --- this repo's own build output ---
+/dist/
+*.zip
+
+# --- credentials, logs, runtime state: NEVER commit these ---
+.aliyun/
+.workbench/
+.dsh/
+login-state.json
+login-stdout.log
+login-stderr.log
+*-qr.png
+oauth-qr.png
+*.bak-*
+*.log
+
+# --- local scratch ---
+/tmp/
+/scratch/
