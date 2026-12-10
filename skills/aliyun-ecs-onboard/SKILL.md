@@ -28,7 +28,7 @@ agent_created: true
 
 ## 红线（任何情况下都不破）
 
-1. **绝不向用户索要 AccessKey / 账号密码 / STS Token。** 凭证只通过 OAuth 扫码，或复用用户已有的 RAM 角色。
+1. **绝不向用户索要 AccessKey / 账号密码 / STS Token。** 凭证只来自三处：用户自己配好的 profile 或环境变量、OAuth 扫码、实例 RAM 角色。用户想长期免扫码时，**引导他自己按 `references/credentials.md` 建专用 RAM 用户**，不代填、不回显、不把密钥写进对话。
 2. **绝不在对话里回显凭证。** 不打印 `~/.aliyun/config.json`、不打印 token、不打印 secret。
 3. **不说"我没有权限/我做不到"就收工。** 缺什么就装什么，装不了说清卡在哪一步。
 4. **破坏性操作必须先说明再执行。** 有审批守卫的环境（如 dsh 插件）交给守卫；**没有守卫的宿主（豆包、纯 CLI Agent）你必须自己先问用户**，并在执行前说明会改什么、怎么回滚。
@@ -93,7 +93,21 @@ bash scripts/install.sh --dry-run  # 先看会做什么
 - 插件要装进**每一个** dsh profile（web / desktop 是两个独立 profile），装完需重启宿主才生效。
 - POSIX 上新装的 CLI 在 `~/.local/bin`，不在 PATH 里就先 `export PATH="$HOME/.local/bin:$PATH"`。
 
-### 第 3 步 · 扫码拿凭证
+### 第 3 步 · 拿凭证（能免扫码就别扫）
+
+先看 `doctor` 的 `credential.source`，**不要无脑发起扫码**：
+
+| `source` | `state` | 该做什么 |
+|---|---|---|
+| `env` | `ready` | **直接跳过本步**。长期凭证（CI / 环境变量），永不过期 |
+| `profile` 且 `expires_at = null` | `ready` | **直接跳过本步**。这是长期 AK 的 RAM 用户 |
+| `profile` 且有 `expires_at` | `ready` | 还能用，照常干活；`expires_in_sec` 小于 900 时提前告知用户"约 N 分钟后需要重新扫码" |
+| 任意 | `expired` / `missing` | 走下面的扫码流程 |
+| `instance-role` | `ready` | 直接跳过（本机就跑在这台 ECS 上） |
+
+用户抱怨"每隔几小时又要扫码"时，不要解释一遍 OAuth 原理了事——直接给方案 B：`references/credentials.md` 里有建专用 RAM 用户的完整步骤与最小权限策略。**扫码是过渡态，长期方案是 RAM 用户。**
+
+扫码流程：
 
 ```bash
 python3 ecs_ops.py login --action status   # ready / expired / missing
@@ -139,9 +153,10 @@ python3 ecs_ops.py connect --workspace "<工作区>" --region cn-shenzhen --inst
    python3 ecs_ops.py run --instance <id> --region <region> --command "hostname; id -un"
    ```
 2. 用一张表交付：实例 ID、地域、系统、规格、磁盘、IP、开放端口、状态。
-3. 收尾必须说清两件事：
-   - **当前授权身份是用户主账号**（权限等于控制台），生产建议换 RAM 子账号（`references/credentials.md`）；
-   - **怎么撤销**：RAM 控制台 → 集成管理 → OAuth 应用 → `official-cli` → 移除身份。
+3. 收尾必须说清身份与撤销，按实际凭证来源说，别套模板：
+   - **OAuth**：当前身份是用户主账号（权限等于控制台），约 3 小时后过期；撤销走 RAM 控制台 → 集成管理 → OAuth 应用 → `official-cli` → 移除身份。
+   - **专用 RAM 用户 AK**：报出 profile 名与它被授权的资源范围（哪台实例、能做什么、明确不能做什么），撤销走 `aliyun ram DeleteAccessKey`。同时提醒：长期密钥在 `~/.aliyun/config.json` 明文，机器被入侵就等于密钥泄露。
+   - 无论哪种，都要给一句"要不要收敛到只对这台机器有权限"。详见 `references/credentials.md`。
 
 ## 只在"扫码"这一侧做文章
 
@@ -159,6 +174,7 @@ python3 ecs_ops.py connect --workspace "<工作区>" --region cn-shenzhen --inst
 
 - **报错在骗人** → `profile configuration failed` 十有八九是 profile 缺 `region_id`，跑 `fix` 就好，别去重新授权。
 - **"有 refresh token" ≠ 可用** → STS 会过期，必须比 `expires_at` 和当前时间。
+- **OAuth 的 STS 不会自动续期** → 约 3 小时后 CLI 只会报 `ConfigurationError`，不会自己刷新。别向用户承诺"配置一次永远不用管"；要长期免打扰就上方案 B（专用 RAM 用户 + AK，`expires_at = null`）。
 - **RunCommand 与 DescribeInvocationResults 参数不同** → 前者用 `--InstanceId.1`（数组），后者用 `--InstanceId`。写错时 CLI 只说"不是有效参数"。
 - **Cloud Assistant 输出是 base64** → 不解码会看到乱码。
 - **工具突然消失** → dsh 的 `peerDependencies` 版本门，静默不加载，宿主不报错。

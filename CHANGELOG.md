@@ -3,6 +3,39 @@
 本项目的变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.2.1] - 2026-12-10
+
+补上「长期凭证」这条路。0.2.0 默认走 OAuth，但实测 OAuth 的 STS 约 3 小时过期，
+且阿里云 CLI **不会自动续期** —— 对长期挂着的 Agent 是硬伤。
+
+### Added
+
+- `references/credentials.md` 重写为两种方案的完整对照：OAuth 扫码（A）与专用 RAM 用户 + AK（B）。
+  B 路线给出可直接执行的 `CreatePolicy` / `CreateUser` / `AttachPolicyToUser` / `CreateAccessKey`
+  步骤、最小权限策略 JSON、四条验收（含两条必须被拒的负向测试）、轮换与三种粒度的撤销。
+- `SKILL.md` 第 3 步改为「能免扫码就别扫」的判定表：按 `credential.source` 与
+  `credential.state` 决定跳过、提前告知还是发起扫码。`expires_at = null` 视为长期凭证，
+  不再打扰用户。
+
+### Changed
+
+- **更正一处错误说法**：此前文档称 OAuth 凭证「自动续期」。实测不会 —— STS 到期后
+  CLI 只报 `ConfigurationError`，必须重新授权。README / SKILL.md / credentials.md 均已改正。
+- 红线第 1 条与 README 安全模型改为「不要主账号 AK」，而非笼统的「不要 AK」：
+  用户自建的专用 RAM 用户 AK 是受支持的长期方案。
+
+### Verified
+
+在真实账号上验证了最小权限策略确实生效：
+
+- `ecs:DescribeInstances` 白名单内 → 正常返回；
+- `ecs:DeleteInstance` → `Forbidden.RAM` / 403（策略未授予，符合预期）；
+- 向未授权实例 `ecs:RunCommand` → `Forbidden.RAM` / 403（**资源级收窄确实生效**）；
+- 授权实例上 `ecs_ops.py run` → 命令执行成功，exit 0。
+
+注：`DescribeInstances` 等查询接口不支持资源级授权，只能 `Resource: "*"`，
+因此该 AK 能看到账号内实例的名称与 IP（但改不了任何一台）。这一步无法再收窄，已在文档中写明。
+
 ## [0.2.0] - 2026-12-10
 
 目标是「任何人、任何 Agent、连上任何一台自己的阿里云 ECS」。这一版把三个硬依赖拆掉了：

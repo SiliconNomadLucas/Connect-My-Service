@@ -71,7 +71,26 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 
 第一次会弹阿里云扫码页，扫一下就好。
 
-⚠️ **凭证会到期**：OAuth 换来的 STS 实测有效期约 3 小时（具体随账号策略）。技能会检测到过期并重新发起授权——浏览器还留着登录态时通常一次点击就过，不会静默失败报一堆看不懂的错。想长期免打扰就用 RAM 子账号 + AccessKey 走环境变量，或接受"偶尔点一下"。
+⚠️ **凭证会到期**：OAuth 换来的 STS 实测有效期约 3 小时（具体随账号策略），而且**阿里云 CLI 不会自动续期**——到期后只会报 `ConfigurationError`。技能会检测到过期并重新发起授权（浏览器还留着登录态时通常自动通过，不用你动手），但这不适合长期挂着的自动化。
+
+### 两种凭证模式，按需要选
+
+| | OAuth 扫码（默认） | 专用 RAM 用户 + AccessKey |
+|---|---|---|
+| 你要动手 | 每次到期扫一次 | 只配一次，之后永久 |
+| 有效期 | 约 3 小时 | 不过期 |
+| 磁盘上留下 | refresh token + STS | 长期 AccessKey 明文 |
+| 权限范围 | 你本人（主账号 = 全账号） | 可收窄到单台实例 |
+| 适合 | 临时连一次、借用别人的机器 | 长期挂着的 Agent、CI、无人值守 |
+
+从扫码升级到长期：照 [`references/credentials.md`](skills/aliyun-ecs-onboard/references/credentials.md) 建一个专用 RAM 用户（**不要用主账号 AK**）、把策略收窄到具体实例 ARN，然后：
+
+```bash
+aliyun configure --mode AK --profile ecs-ops    # 交互式输入，密钥不进 shell 历史
+aliyun configure switch -p ecs-ops              # 设为默认
+```
+
+技能会自动识别：`doctor` 返回 `credential.source = profile`、`expires_at = null`、`refreshable = false`，**从此不会再发起扫码**。验收要点是"该拒的必须拒"——删实例、碰别的机器，都应该返回 `Forbidden.RAM`。
 
 ### 在其他 Agent 上用
 
@@ -141,14 +160,14 @@ macOS / Linux 上不需要 `install.ps1`，直接 `bash skills/aliyun-ecs-onboar
 
 这个项目的立场：**便利不等于放权**。
 
-- **绝不要 AccessKey。** 凭证只通过 OAuth 扫码获得，或用你自己已配好的 RAM 角色。
+- **绝不要主账号 AccessKey。** 凭证只有三种来源：OAuth 扫码、你自己配好的专用 RAM 用户 profile / 环境变量、实例 RAM 角色。技能不会向你要密钥，也不会把密钥写进对话或仓库。
 - **绝不在对话里回显凭证。** 不打印 `~/.aliyun/config.json`，不打印 token。
-- **破坏性命令 fail closed。** `rm -rf`、`reboot`、`mkfs`、`dd` 走审批守卫，拿不到明确放行一律拒绝 —— 这是保护，不是 bug。无人值守会话里它会直接拒，请把这类动作写成 runbook。
+- **破坏性命令 fail closed。** `rm -rf`、`reboot`、`mkfs`、`dd` 走审批守卫，拿不到明确放行一律拒绝 —— 这是保护，不是 bug。无人值守会话里它会直接拒，请把这类动作写成 runbook。**没有守卫的宿主（豆包、裸 CLI Agent）没有这层，破坏性动作靠 Agent 自己先问。**
 - **只读护栏**：`read_only: true` 在执行前就拦下写操作，`ecs_diagnose` 默认开启。
 
-⚠️ **需要你知道的一点**：OAuth 授的是**你登录时的身份**。如果你用的是主账号，Agent 的权限就等于你在控制台的权限。长期在生产上用，建议收敛到一个只对特定实例有权限的 RAM 子账号 —— 策略模板在 [`references/credentials.md`](skills/aliyun-ecs-onboard/references/credentials.md)。
+⚠️ **需要你知道的一点**：OAuth 授的是**你登录时的身份**。如果你用的是主账号，Agent 的权限就等于你在控制台的权限。长期在生产上用，收敛到只对特定实例有权限的 RAM 子账号 —— 完整步骤与策略模板在 [`references/credentials.md`](skills/aliyun-ecs-onboard/references/credentials.md)。收敛后仍然记得：长期 AK 在磁盘上是明文，机器被入侵就等于密钥泄露，所以轮换周期（建议 90 天）要写进你的日程。
 
-**怎么撤销**：RAM 控制台 → 集成管理 → OAuth 应用 → `official-cli` → 移除身份。插件立刻失去云权限。
+**怎么撤销**：OAuth 走 RAM 控制台 → 集成管理 → OAuth 应用 → `official-cli` → 移除身份；专用 RAM 用户走 `aliyun ram DeleteAccessKey`。
 
 安全问题请见 [SECURITY.md](SECURITY.md)。
 
