@@ -1,6 +1,6 @@
 ---
 name: aliyun-ecs-onboard
-description: 从零接通阿里云 ECS —— 自动安装 dsh-workbench-ecs 插件、Workbench CLI、阿里云 CLI，用扫码 OAuth 拿到云凭证，找到实例并写入项目锚点，跑一次只读体检。适用于用户说"帮我连上我的服务器 / 阿里云服务器 / ECS"、"装一下 workbench 插件"、"扫个码登录阿里云"、"看看我服务器什么状态"、"把项目部署到服务器"等场景；也适用于已有环境排障（工具不见了、凭证过期、连不上实例）。
+description: 从零接通阿里云 ECS —— 自动装缺失的 CLI、用扫码 OAuth 拿到云凭证、跨地域找到实例、写入项目锚点、跑一次只读体检。适用于用户说"帮我连上我的服务器 / 阿里云服务器 / ECS"、"扫个码登录阿里云"、"看看我服务器什么状态"、"把项目部署到服务器"；也适用于排障（凭证过期、连不上实例、工具不见了）。跨 Windows / macOS / Linux，跨 Agent 宿主，不依赖特定插件。
 agent_created: true
 ---
 
@@ -8,135 +8,167 @@ agent_created: true
 
 ## 这个技能解决什么
 
-用户想要的是结果："我能让你操作我那台服务器了"，不是一堆命令。所以整条链路由 Agent 跑完：
-装插件 → 装 Workbench CLI → 装阿里云 CLI → 扫码拿凭证 → 绑定 → 找实例 → 落锚点 → 体检。
+用户要的是结果：「你能操作我那台服务器了」，不是一堆命令。整条链路由 Agent 跑完：
+体检 → 补齐 CLI → 扫码拿凭证 → 找实例 → 落锚点 → 只读体检。
 
-**用户全程只做一个动作：用手机阿里云 App 扫一下屏幕上的二维码并点"确认"。**
-不需要输账号密码、不需要复制链接、不需要粘贴任何密钥、不需要记住实例 ID。
+**用户全程只做一个动作：用手机阿里云 App 扫一下屏幕上的二维码并点确认。**
+不输账号密码、不复制链接、不粘贴密钥、不记实例 ID。
+若本机浏览器已有阿里云登录态，连扫码都省了。
 
-如果本机浏览器已有阿里云登录态，连扫码都省了——授权页会自己走过去。
+## 适用范围
+
+| 维度 | 支持 |
+|---|---|
+| 宿主 Agent | 任何能执行本地 shell 命令、能读写文件的 Agent（WorkBuddy / dsh / Claude Code / Cursor / Cline / 豆包本地任务模式 等） |
+| 开发机 | Windows（PowerShell 5.1+）、macOS、Linux |
+| 目标实例 | Linux 与 Windows，有无公网 IP 均可 |
+| 传输通道 | Cloud Assistant（`aliyun ecs RunCommand`，任何 OS 都行）／Workbench CLI（仅 Windows 开发机）／SSH（人工兜底） |
+
+**不假设宿主有 `ecs_*` 工具。** 有就优先用，没有就用 CLI 通道，效果一样。见 `references/portability.md`。
 
 ## 红线（任何情况下都不破）
 
-1. **绝不向用户索要 AccessKey / 账号密码 / STS Token。** 凭证只能通过 OAuth 扫码，或复用用户已有的 RAM 角色。
-2. **绝不在对话里回显凭证。** 不打印 `~/.aliyun/config.json` 内容、不打印 token、不打印 secret。
-3. **不把 `~/.workbench/config.json` 或 `~/.aliyun/config.json` 贴给用户看**，只说结论（"凭证有效 / 已过期"）。
-4. **破坏性操作交给插件的审批守卫。** 不要绕过 `fail closed`，不要关 `read_only` 来"提高效率"，不要替用户点"允许"。
+1. **绝不向用户索要 AccessKey / 账号密码 / STS Token。** 凭证只通过 OAuth 扫码，或复用用户已有的 RAM 角色。
+2. **绝不在对话里回显凭证。** 不打印 `~/.aliyun/config.json`、不打印 token、不打印 secret。
+3. **不说"我没有权限/我做不到"就收工。** 缺什么就装什么，装不了说清卡在哪一步。
+4. **破坏性操作必须先说明再执行。** 有审批守卫的环境（如 dsh 插件）交给守卫；**没有守卫的宿主（豆包、纯 CLI Agent）你必须自己先问用户**，并在执行前说明会改什么、怎么回滚。
 5. OAuth 默认授的是**用户本人的主账号**。连上后如实告知，并给出可选的 RAM 子账号收敛方案（见 `references/credentials.md`）。
+
+## 调用方式（先选执行器）
+
+脚本在 `scripts/` 下，**优先用 Python 核心**：一套逻辑，Windows / macOS / Linux 行为一致。
+
+```bash
+# 有 python3 时（首选）
+python3 "<skill>/scripts/ecs_ops.py" <子命令> [参数]
+
+# 没有 python3 的 Windows，退回 PowerShell 实现
+powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>\scripts\<script>.ps1" <参数>
+```
+
+`<skill>` = `~/.workbuddy/skills/aliyun-ecs-onboard`（或技能被安装到的任意目录）。
+POSIX 用户也可以直接用 `scripts/doctor.sh` / `login.sh` / `connect.sh` / `install.sh`，它们只是转发到 `ecs_ops.py`。
+
+**每个入口只输出一行 JSON。按字段判断，不要用正则猜文本。**
 
 ## 五步流程
 
-脚本都在 `scripts/` 下，统一这样调用（Windows PowerShell）：
+### 第 1 步 · 体检
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>/scripts/<script>.ps1" <参数>
+```bash
+python3 ecs_ops.py doctor --workspace "<工作区绝对路径>"
 ```
 
-`<skill>` = `~/.workbuddy/skills/aliyun-ecs-onboard`。每个脚本只输出**一行 JSON**，按字段判断，不要靠正则猜文本。
-
-### 第 1 步 · 体检现有环境
-
-```powershell
-... doctor.ps1 -ProbeCredential -Workspace "<当前会话工作区绝对路径>"
-```
-
-| 字段 | 含义 | 怎么看 |
+| 字段 | 含义 | 怎么用 |
 |---|---|---|
-| `ok` | 三件套是否齐（dsh / workbench / aliyun） | false 就去第 2 步 |
-| `dsh.path` `workbench.path` `aliyun.path` | 实际可执行文件路径 | `null` = 缺 |
-| `profiles[]` | 每个 dsh profile 的 `plugin_installed` / `plugin_version` / `bundle_registered` | 全 false 或版本旧 → 第 2 步 |
-| `credential_probe.ok` | **真实 API 调用**是否成功 | 唯一可信的凭证判据 |
-| `anchor.exists` | 项目锚点是否已存在 | true = 这台机器以前接通过 |
+| `ok` | 现在能不能直接开工 | false 看 `hints` 决定下一步 |
+| `credential.source` | `env` / `profile` / `instance-role` / `none` | 决定第 3 步要不要扫码 |
+| `credential.state` | `ready` / `expired` / `missing` | `expired` 也要重新授权，别信"有 refresh token 就叫 ready" |
+| `credential.profile_region_missing` | profile 缺 `region_id` | true 时所有 API 都会报 `profile configuration failed`（**报错在骗人**），先跑 `fix` |
+| `transports` | 可用通道 | 空 = 第 2 步装 CLI |
+| `credential_probe.ok` | **真实 API 调用**的结果 | 唯一可信的凭证判据 |
+| `anchor.exists` | 项目锚点是否已有 | true = 以前接通过 |
 
-> `aliyun configure list` 的 `Valid` 列经常显示 `Invalid` 但实际可用（依赖一次联网校验）。**只信 `credential_probe`。**
+`aliyun configure list` 的 `Valid` 列不可信。**只信 `credential_probe`。**
+
+缺 `region_id` 就这么补（只写入地域，不动凭证）：
+
+```bash
+python3 ecs_ops.py fix --region cn-shenzhen
+```
 
 ### 第 2 步 · 装缺失的组件
 
-```powershell
-... install.ps1 -Components workbench,aliyun,plugin -PluginVersion 0.11.1
+```bash
+# Windows：Workbench CLI + 阿里云 CLI + dsh 插件（插件是可选增强）
+powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\install.ps1" -Components workbench,aliyun,plugin
+
+# macOS / Linux：只装阿里云 CLI（Workbench 客户端没有非 Windows 版）
+bash scripts/install.sh            # brew 或官方 tar 包
+bash scripts/install.sh --dry-run  # 先看会做什么
 ```
 
-- 只装缺的：把 `-Components` 收窄成实际缺的那几项，别无条件重装。
-- 插件装进**每一个** dsh profile（`~/.dsh/profiles/*`）。web 与 desktop 是两个独立 profile，只装一个另一边看不到。
-- 装完插件**必须重启宿主**才生效（桌面端只读一次 profile）。若当前会话已经能看到 `ecs_*` 工具，说明已生效，不必重启。
-- 读 `plugin[].ok` 与 `plugin[].version` 确认，`tail` 有失败原因。
+- **只装缺的**，别无条件重装。
+- 插件是**可选的**：没有 dsh 宿主就不要装，CLI 通道一样能跑完全流程。
+- 插件要装进**每一个** dsh profile（web / desktop 是两个独立 profile），装完需重启宿主才生效。
+- POSIX 上新装的 CLI 在 `~/.local/bin`，不在 PATH 里就先 `export PATH="$HOME/.local/bin:$PATH"`。
 
 ### 第 3 步 · 扫码拿凭证
 
-```powershell
-... login.ps1 -Action status    # ready / missing / pending
-... login.ps1 -Action start     # 返回 login_url 与 pid，并自动打开浏览器
+```bash
+python3 ecs_ops.py login --action status   # ready / expired / missing
+python3 ecs_ops.py login --action start    # 返回 login_url、qr_path、pid，并尝试打开浏览器
+python3 ecs_ops.py login --action check    # 轮询
+python3 ecs_ops.py login --action cancel   # 收拾残留
 ```
 
 **只用 `login_url`，不要用 `url`：**
 
-- `url` = CLI 生成的 OAuth authorize 地址。直接打开会落到"账号密码"表单页，**不是扫码页**。
-- `login_url` = `https://account.aliyun.com/login/login.htm?oauth_callback=<url>`。**这才是扫码登录页**；扫完会沿 `oauth_callback` 回到授权，再回调到 CLI 的 `127.0.0.1:12345`。
+- `url` 是 CLI 打印的 OAuth authorize 地址，直接打开会落到**账号密码表单页**。
+- `login_url` = `https://account.aliyun.com/login/login.htm?oauth_callback=<url>`，**这才是扫码页**。扫完沿 `oauth_callback` 回到授权，再回调到 CLI 的 `127.0.0.1:12345`。
 
-`start` 已经在默认浏览器里打开了 `login_url`。此时：
+`start` 之后：
 
-1. 告诉用户："浏览器已弹出阿里云扫码登录页，用手机阿里云 App 扫屏幕上的二维码，点确认。"
-2. 浏览器没弹出（或用户在 App 内嵌环境里看不到），就把 `login_url` 交给 `present_files`，在预览面板里打开同一页让用户扫。
-3. 每 3–5 秒轮询 `... login.ps1 -Action check`，直到 `state` 变 `ready`（通常 5–20 秒）。`pending` 继续等，`failed` 看 `error`。
+1. 告诉用户：「浏览器已弹出阿里云扫码登录页，用手机阿里云 App 扫屏幕上的二维码，点确认。」
+2. 浏览器没弹出，就把 `login_url` 交给 `present_files` 在预览面板打开；`qr_path` 存在时把二维码图片也交给用户扫。
+3. 每 3–5 秒 `check` 一次，直到 `state` 变 `ready`（通常 5–20 秒）。`pending` 继续等，`failed` 看 `error`。
 
-关键细节：
+细节：
 
-- **只配置 workbench 正在用的那个 profile**（doctor 里的 `workbench_credentials.aliyun_profile`，通常是 `dsh`）。OAuth 成功后阿里云 CLI 会把"当前 profile"切到刚配置的那个，用临时 profile 会打乱用户配置。
-- 同一时刻只能跑一个登录流程（`127.0.0.1:12345` 独占）。残留进程用 `-Action cancel`，或 `Get-Process aliyun | Stop-Process -Force`。
-- 授权完成后若 `workbench_credentials.mode` 不是 `AliyunCLI` 或 `aliyun_profile` 对不上：
-  ```powershell
-  ... login.ps1 -Action bind -Profile dsh
-  ```
-  它只写"用哪个阿里云 profile"的映射，**不复制任何密钥**，且会先备份原文件。
+- 只配置用户**正在用的那个 profile**（doctor 的 `credential.profile`）。OAuth 成功后 CLI 会切换 current profile，别用临时 profile 打乱用户配置。
+- 同一时刻只能跑一个流程（`127.0.0.1:12345` 独占）。残留用 `cancel`。
+- 已经是 `expired` 就别再问用户「要不要登录」，直接 `start`——浏览器有登录态时会自动走完。
 
 ### 第 4 步 · 找到实例并落锚点
 
-```powershell
-... connect.ps1 -Workspace "<工作区>" -Health
+```bash
+python3 ecs_ops.py connect --workspace "<工作区>" --health
+python3 ecs_ops.py connect --workspace "<工作区>" --region cn-shenzhen --instance i-xxx --health
 ```
 
-- 默认并发扫 6 个常用地域；知道地域就用 `-Region cn-shenzhen` 加速。
-- 单台实例自动选定；多台会返回候选并提示，让用户点名后带 `-InstanceId <id> -Region <region>` 重跑。
-- 成功后写入插件约定的项目锚点 `<工作区>/.dsh/workbench-ecs/instances.json`：
-  ```json
-  { "prod": { "instance_id": "i-xxx", "region": "cn-shenzhen", "name": "我的服务器", "user": "root" } }
-  ```
-  之后 Agent 可以把 `instance_id` 直接写成锚点名 `prod`，插件自行解析并补齐 region。
-- `-Health` 走一段只读脚本（base64 投递到远端执行），返回 `facts`：HOST / USER / OS / KERNEL / CPU / MEM / DISK / UPTIME / LOADAVG / LISTEN_PORTS / DOCKER。
+- 不给 `--region` 会扫多个常用地域；知道地域就用它加速。
+- 单台自动选定；多台返回候选，让用户点名后带 `--instance` 重跑。
+- 锚点路径自动选：有 `~/.dsh` 时写 `.dsh/workbench-ecs/instances.json`（插件认这个），否则写 `.agent/ecs-anchors.json`；也可 `--anchor` 指定。
+- `--health` 会在远端跑只读脚本，Linux 用 `remote-health.sh`、Windows 用 `remote-health.ps1`，返回 `facts`：HOST / USER / OS / KERNEL / CPU / MEM / DISK / UPTIME / LISTEN_PORTS / DOCKER。
+- Windows 实例必须走 Cloud Assistant 或 SSH，**Workbench CLI 只支持 Linux 实例**。
 
 ### 第 5 步 · 验证并交接
 
-1. 会话里应出现 11 个工具：`ecs_find` `ecs_list` `ecs_exec` `ecs_log` `ecs_upload` `ecs_download` `ecs_diagnose` `ecs_deploy` `ecs_runbook` `ecs_snapshot` `ecs_session`。
-2. 有工具就用 `ecs_list { region: "<region>" }` 自检；没有工具说明插件刚装还没重启宿主，明确告诉用户"重启一次即可，不用重装"。
-3. 用一张表把结果交给用户：实例 ID、地域、系统、规格、磁盘、公网 IP、开放端口、状态。
-4. 收尾必须说清两件事：
-   - **当前授权身份是用户主账号**（权限等于控制台），生产环境建议换 RAM 子账号（见 `references/credentials.md`）；
-   - **怎么撤销**：RAM 控制台 → 集成管理 → OAuth 应用 → `official-cli` → 移除身份，插件立刻失去云权限。
+1. 有 `ecs_*` 工具就用 `ecs_list` 自检；没有工具**不是失败**——用 CLI 通道验证即可：
+   ```bash
+   python3 ecs_ops.py run --instance <id> --region <region> --command "hostname; id -un"
+   ```
+2. 用一张表交付：实例 ID、地域、系统、规格、磁盘、IP、开放端口、状态。
+3. 收尾必须说清两件事：
+   - **当前授权身份是用户主账号**（权限等于控制台），生产建议换 RAM 子账号（`references/credentials.md`）；
+   - **怎么撤销**：RAM 控制台 → 集成管理 → OAuth 应用 → `official-cli` → 移除身份。
 
 ## 只在"扫码"这一侧做文章
 
-用户要求"除了扫码什么都不用做"。遇到障碍时，优先改造扫码侧，别让用户去敲命令：
+遇到障碍优先改造扫码侧，别让用户去敲命令：
 
 | 情况 | 处理 |
 |---|---|
-| 浏览器已登录阿里云 | 不用做任何事，`check` 直接 ready（最常见） |
-| 弹出的是账号密码页 | 用错链接了：改用 `login_url`（扫码页），别用 `url` |
-| 浏览器没弹出来 | `present_files` 打开 `login_url`，让用户在预览面板里扫 |
-| 桌面无浏览器 / 远程机器 | `start -WithQr` 生成二维码 PNG 后 `present_files`；同时告知：手机扫完会停在"无法访问 127.0.0.1"，需把地址栏链接复制回来。这是 OAuth 设计决定的兜底路径，尽量别用 |
-| 手机没装阿里云 App | 只能账号密码登录；引导用户在**电脑浏览器**登录一次，之后长期免扫码 |
+| 浏览器已登录阿里云 | 什么都不用做，`check` 直接 `ready`（最常见） |
+| 弹出的是账号密码页 | 用错链接了，换 `login_url` |
+| 浏览器没弹出 | `present_files` 打开 `login_url`，或让用户扫 `qr_path` |
+| 无浏览器 / 远程机器 | 只给 `qr_path`；扫完会停在"无法访问 127.0.0.1"，需把地址栏链接贴回来。这是 OAuth 设计决定的兜底，尽量别用 |
+| 手机没装阿里云 App | 只能在电脑浏览器登录一次，之后长期免扫码 |
 
-## 常见坑（先查这几条，别乱改配置）
+## 常见坑
 
-- **工具突然消失** → 先怀疑 `peerDependencies` 版本门：宿主升级后不匹配时插件**静默不加载**，宿主不报错。
-- **两个 profile** → web 与 desktop 各装一次；桌面端要退出重开。
-- **CLI 会撒谎** → Workbench CLI 在远端超时时 JSON 报 `exit_code: 0`（进程实际 124），插件已修正为 `124 + timed_out`。直接调 CLI 时别信 0。
-- **分页做不到** → 结果数正好等于 limit 时只给提示，不自动翻页。
-- **别并发登录** → 端口 12345 冲突会静默失败。
+- **报错在骗人** → `profile configuration failed` 十有八九是 profile 缺 `region_id`，跑 `fix` 就好，别去重新授权。
+- **"有 refresh token" ≠ 可用** → STS 会过期，必须比 `expires_at` 和当前时间。
+- **RunCommand 与 DescribeInvocationResults 参数不同** → 前者用 `--InstanceId.1`（数组），后者用 `--InstanceId`。写错时 CLI 只说"不是有效参数"。
+- **Cloud Assistant 输出是 base64** → 不解码会看到乱码。
+- **工具突然消失** → dsh 的 `peerDependencies` 版本门，静默不加载，宿主不报错。
+- **CLI 会撒谎** → Workbench CLI 远端超时时报 `exit_code: 0`（实际 124）；插件已修正，直调 CLI 时别信 0。
 
 更多见 `references/troubleshooting.md`。
 
 ## 参考资料
 
+- `references/portability.md` —— OS × Agent × 传输 × 凭证的完整矩阵，以及字段契约
 - `references/credentials.md` —— 凭证模式对比、RAM 最小权限策略、撤销与收敛
-- `references/troubleshooting.md` —— 症状 → 原因 → 处置 排障表
-- `references/tools.md` —— 11 个工具的参数要点与护栏语义（连上之后怎么干活）
+- `references/troubleshooting.md` —— 症状 → 原因 → 处置
+- `references/tools.md` —— 11 个 `ecs_*` 工具的参数要点与护栏语义（有插件时怎么干活）

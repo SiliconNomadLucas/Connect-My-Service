@@ -123,6 +123,8 @@ if (Test-Path -LiteralPath $aliyunConfigPath) {
         oauth_refresh_token = $hasRefresh
         has_sts = (([string]$p.sts_token).Length -gt 0)
         ram_role_arn = (([string]$p.ram_role_arn).Length -gt 0)
+        expires = $(if ($p.sts_expiration) { [long]$p.sts_expiration } else { 0 })
+        region_missing = -not (([string]$p.region_id).Length -gt 0)
       }
     }
   } catch { }
@@ -165,13 +167,64 @@ if ($ProbeCredential -and $workbench) {
 }
 
 $anchorPath = Join-Path $Workspace '.dsh\workbench-ecs\instances.json'
+
+# --- credential verdict (expiry-aware; "has a refresh token" is not "ready") ---
+$credSource = 'none'
+$credState = 'missing'
+$credExpires = $null
+$credRegionMissing = $false
+$envKeys = @('ALIBABA_CLOUD_ACCESS_KEY_ID', 'ALICLOUD_ACCESS_KEY', 'ALIYUN_ACCESS_KEY_ID') |
+  Where-Object { [Environment]::GetEnvironmentVariable($_) }
+if ($envKeys.Count -gt 0) {
+  $credSource = 'env'
+  $credState = 'ready'
+} elseif ($aliyunMeta.current) {
+  $credSource = 'profile'
+  foreach ($p in $aliyunMeta.profiles) {
+    if ($p.name -ne $aliyunMeta.current) { continue }
+    $credRegionMissing = [bool]$p.region_missing
+    if ($p.expires -gt 0) {
+      $credExpires = $p.expires
+      # NB: Get-Date -UFormat %s is offset by the local timezone bug in PS 5.1.
+      $nowEpoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+      $credState = $(if ($p.expires - $nowEpoch -gt 60) { 'ready' } else { 'expired' })
+    } else {
+      $credState = 'ready'
+    }
+  }
+}
+
+$hints = @()
+if ($credState -eq 'expired') { $hints += '凭证已过期：运行 login.ps1 -Action start 重新授权' }
+if ($credState -eq 'missing' -and $credSource -eq 'none') { $hints += '没有云凭证：运行 login.ps1 -Action start 走 OAuth 扫码' }
+if ($credRegionMissing) { $hints += 'profile 缺少 region_id：aliyun CLI 3.6 起缺它会报 profile configuration failed，用 aliyun configure set --region <地域> 补上' }
+if (-not $dsh) { $hints += 'dsh 未安装：插件与 11 个 ecs_* 工具不可用，但这不影响走 CLI 通道完成接入' }
+
+$coreOk = [bool](($workbench -or $aliyun) -and $credState -eq 'ready')
 $result = [ordered]@{
-  ok = [bool]($dsh -and $workbench -and $aliyun)
+  ok = $coreOk
+  core_ok = $coreOk
+  dsh_ok = [bool]($dsh -and ($profiles | Where-Object { $_.plugin_installed }))
+  platform = [ordered]@{ os = 'windows'; impl = 'powershell' }
+  hint = $hints
   dsh = [ordered]@{ path = $dsh; version = $dshVersion }
   workbench = [ordered]@{ path = $workbench }
   aliyun = [ordered]@{ path = $aliyun }
   profiles = $profiles
   aliyun_credentials = $aliyunMeta
+  credential = [ordered]@{
+    source = $credSource
+    state = $credState
+    profile = $aliyunMeta.current
+    expires_at = $credExpires
+    profile_region_missing = $credRegionMissing
+    env_keys_present = @($envKeys)
+  }
+  transports = @(
+    $(if ($workbench) { 'workbench' }),
+    $(if ($aliyun) { 'aliyun' }),
+    $(if (Get-Command ssh -ErrorAction SilentlyContinue) { 'ssh' })
+  ) | Where-Object { $_ }
   workbench_credentials = $wbMeta
   credential_probe = $probe
   anchor = [ordered]@{ path = $anchorPath; exists = (Test-Path -LiteralPath $anchorPath) }

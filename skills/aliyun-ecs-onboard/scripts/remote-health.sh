@@ -15,7 +15,8 @@ fi
 echo "CPU=$(nproc 2>/dev/null || echo unknown)"
 
 if command -v free >/dev/null 2>&1; then
-  free -m | awk 'NR==2{printf "MEM_USED_MB=%s MEM_TOTAL_MB=%s\n", $3, $2}'
+  free -m | awk 'NR==2{print "MEM_USED_MB="$3}'
+  free -m | awk 'NR==2{print "MEM_TOTAL_MB="$2}'
 fi
 
 df -h / 2>/dev/null | awk 'NR==2{printf "DISK_ROOT=%s/%s (%s)\n", $3, $2, $5}'

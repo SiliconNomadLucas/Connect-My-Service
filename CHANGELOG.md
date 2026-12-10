@@ -3,6 +3,47 @@
 本项目的变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.2.0] - 2026-12-10
+
+目标是「任何人、任何 Agent、连上任何一台自己的阿里云 ECS」。这一版把三个硬依赖拆掉了：
+只支持 Windows、必须有 Workbench CLI、必须有 dsh 插件。
+
+### Added
+
+- **`scripts/ecs_ops.py`**：唯一的跨平台核心（Python 3 标准库，无第三方依赖）。
+  `doctor` / `fix` / `discover` / `run` / `connect` / `login` / `credential` 七个子命令，
+  Windows / macOS / Linux 输出同一份 JSON。
+- **Cloud Assistant 通道**：`aliyun ecs RunCommand` + `DescribeInvocationResults`。
+  只要阿里云 CLI，就能在任何 OS 上对 Linux / Windows 实例执行命令，无需公网 IP。实测通过。
+- **POSIX 入口**：`doctor.sh` / `login.sh` / `connect.sh` / `install.sh`，都是转发壳。
+- **`remote-health.ps1`**：Windows 实例的只读体检，与 `remote-health.sh` 输出同样的 `KEY=VALUE`。
+- **`references/portability.md`**：OS × Agent × 传输 × 凭证四维矩阵 + JSON 字段契约。
+- **凭证梯度**：`env` → `profile` → `instance-role` → `none`，doctor 报 `credential.source`。
+- **传输自动选择**：`transports` / `preferred_transport`，`connect --transport auto|aliyun|ssh`。
+- **锚点路径自适应**：有 `~/.dsh` 写 `.dsh/workbench-ecs/instances.json`，否则写 `.agent/ecs-anchors.json`。
+
+### Fixed
+
+- **`doctor.ok` 不再要求 dsh**：原来 `dsh && workbench && aliyun` 三者齐备才算 ok，
+  没有 dsh 的用户体检直接 false，Agent 会跑去装根本不需要的插件。现在拆成
+  `core_ok`（能不能开工）与 `dsh_ok`（插件是否可用），两者独立。
+- **凭证"假 ready"**：只看 `oauth_refresh_token` 存在就判 ready，STS 过期时依然报 ready，
+  随后每个 API 调用失败。现在比较 `sts_expiration` 与当前时间，返回 `ready|expired|missing`。
+- **PS 5.1 的 `Get-Date -UFormat %s` 时区偏移**：会多算一个时区（中国 +8h），
+  导致刚刷新的凭证被判成过期。改用 `[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()`。
+- **`profile configuration failed` 的真正原因**：阿里云 CLI 3.6 起要求 profile 有 `region_id`，
+  缺了它**每个** API 都报这条误导性错误（Workbench 不需要，所以会出现"Workbench 能用、
+  CLI 不能用"）。新增 `ecs_ops.py fix` 补地域，不必重新授权。
+- **`DescribeInvocationResults` 参数名**：`RunCommand` 用 `--InstanceId.1`（数组），
+  该接口用 `--InstanceId`（单值），写错只会得到"不是有效参数"。
+- **`remote-health.sh` 的 MEM 行**把两个指标挤在一行，解析后 key 里带 `=`。改成一指标一行。
+
+### Changed
+
+- `SKILL.md` 重写为 Agent 无关：不再假设宿主有 `ecs_*` 工具、不再假设 Windows。
+  红线新增「没有审批守卫的宿主必须自己先问用户」。
+- README 兼容性从「Windows only」改为四维矩阵；删掉"凭证自动续期"这句不准确的说法。
+
 ## [0.1.0] - 2026-12-09
 
 首个版本。把一次真实的「从零接通阿里云 ECS」过程固化成可复用技能。

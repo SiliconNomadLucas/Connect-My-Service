@@ -71,6 +71,34 @@ Workbench CLI 只支持 Linux 实例。Windows 实例请走其它通道（如云
 **上传失败**
 报错分段：`本机 → OSS` 失败是网络/凭证问题；`OSS → 实例` 失败是实例侧网络或磁盘问题。按段落排查，别一上来就重装插件。
 
+## 跨平台通道相关（不限于 Workbench）
+
+**`profile configuration failed` / `ConfigurationError`，但凭证看起来没问题**
+两个原因，按顺序查：
+
+1. profile 缺 `region_id`。阿里云 CLI 3.6 起缺它会让**每一个** API 调用报这条错，错误信息完全误导人。修：`aliyun configure set --region cn-shenzhen`，或 `ecs_ops.py fix --region cn-shenzhen`。
+2. STS 过期。`sts_expiration` 早于现在即失效。修：`ecs_ops.py login --action start`。
+
+判断依据只有 `credential_probe.ok`，`configure list` 的 `Valid` 列不可信。
+
+**`"--InstanceId.1" is not a valid parameter or flag`**
+参数风格不统一：`RunCommand` 用 `--InstanceId.1`（数组式），`DescribeInvocationResults` 用 `--InstanceId`（单值）。换成后者。
+
+**RunCommand 返回成功但输出是乱码**
+`DescribeInvocationResults` 的 `Output` 是 base64。先 `base64 -d` 再读。Windows 实例同理。
+
+**一直没有执行结果**
+`InvocationStatus` 会经历 `Pending → Running → Success/Failed/Timeout`。轮询到终态为止；超时优先级：命令自身 `--Timeout`，客户端再加 45 秒余量。若状态一直是 `Pending`，先确认实例里云助手 Agent 在跑（`systemctl status aliyun.service`），没有就走 `--transport ssh`。
+
+**Windows 实例连不上**
+Workbench CLI 只支持 Linux。Windows 实例用 Cloud Assistant（`OSType=windows` 时会自动切 `RunPowerShellScript`）或 SSH。
+
+**POSIX 端报 `需要 python3`**
+`connect.sh` / `login.sh` / `doctor.sh` 都是 `ecs_ops.py` 的转发壳。装 `python3`，或用 `brew install python3`；Windows 上可退回 `.ps1` 实现。
+
+**Skill 装好了但 Agent 不调用**
+宿主没加载技能：确认目录名与 frontmatter 的 `name` 完全一致（都是 `aliyun-ecs-onboard`），然后**新开一个会话**。多数宿主只在会话启动时扫描技能目录。
+
 ## 卸载与回退
 
 ```powershell

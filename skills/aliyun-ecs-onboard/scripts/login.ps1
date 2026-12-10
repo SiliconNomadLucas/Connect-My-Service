@@ -82,17 +82,34 @@ function Get-ProfileName {
   return 'dsh'
 }
 
-function Test-OauthProfile {
+function Get-ProfileState {
+  # ready | expired | missing. A refresh token alone is not "ready": the STS token
+  # still expires, and an expired token fails every API call.
   param([string]$Name)
   $ac = Get-AliyunConfig
-  if (-not $ac) { return $false }
+  if (-not $ac) { return 'missing' }
   foreach ($p in @($ac.profiles)) {
-    if ([string]$p.name -eq $Name) {
-      if (([string]$p.oauth_refresh_token).Length -gt 0) { return $true }
-      if (([string]$p.mode) -eq 'OAuth' -and ([string]$p.sts_token).Length -gt 0) { return $true }
+    if ([string]$p.name -ne $Name) { continue }
+    $hasRefresh = ([string]$p.oauth_refresh_token).Length -gt 0
+    $hasSts = ([string]$p.sts_token).Length -gt 0
+    $hasAk = ([string]$p.access_key_id).Length -gt 0
+    if (-not ($hasRefresh -or $hasSts -or $hasAk)) { return 'missing' }
+    $exp = 0
+    if ($p.sts_expiration) { $exp = [long]$p.sts_expiration }
+    if ($exp -le 0 -and $p.oauth_access_token_expire) { $exp = [long]$p.oauth_access_token_expire }
+    if ($exp -gt 0) {
+      # NB: Get-Date -UFormat %s is offset by the local timezone bug in PS 5.1.
+      $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+      if ($exp - $now -le 60) { return 'expired' }
     }
+    return 'ready'
   }
-  return $false
+  return 'missing'
+}
+
+function Test-OauthProfile {
+  param([string]$Name)
+  return (Get-ProfileState -Name $Name) -eq 'ready'
 }
 
 function Get-RunningState {
@@ -140,8 +157,9 @@ $result = [ordered]@{
 
 # --- status ------------------------------------------------------------------
 if ($Action -eq 'status') {
-  $result.state = if (Test-OauthProfile -Name $profileName) { 'ready' } else { 'missing' }
+  $result.state = Get-ProfileState -Name $profileName
   $result.ok = $result.state -eq 'ready'
+  if ($result.state -eq 'expired') { $result.hint = 'credential expired; run -Action start to re-authorize' }
   $running = Get-RunningState
   if ($running -and $running.url) {
     $result.url = $running.url

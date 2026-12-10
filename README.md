@@ -3,7 +3,7 @@
 > 让 Agent 用一句话接管你的阿里云 ECS —— 装插件、装 CLI、扫码登录、找到机器、体检，全程只有一次「扫一下」。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-black.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-blue.svg)](#兼容性)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue.svg)](#兼容性)
 [![Skill](https://img.shields.io/badge/type-agent%20skill-6f42c1.svg)](skills/aliyun-ecs-onboard/SKILL.md)
 
 ---
@@ -69,7 +69,24 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 这台机器上装个 Docker
 ```
 
-第一次会弹阿里云扫码页，扫一下就好。之后凭证自动续期，不再打扰你。
+第一次会弹阿里云扫码页，扫一下就好。
+
+⚠️ **凭证会到期**：OAuth 换来的 STS 实测有效期约 3 小时（具体随账号策略）。技能会检测到过期并重新发起授权——浏览器还留着登录态时通常一次点击就过，不会静默失败报一堆看不懂的错。想长期免打扰就用 RAM 子账号 + AccessKey 走环境变量，或接受"偶尔点一下"。
+
+### 在其他 Agent 上用
+
+技能本体就是一个 `SKILL.md`，任何能执行本地命令、能读写文件的 Agent 都能用。把它放进宿主的技能目录即可：
+
+| 宿主 | 位置 |
+|---|---|
+| WorkBuddy | `~/.workbuddy/skills/aliyun-ecs-onboard/` |
+| Claude Code | `~/.claude/skills/aliyun-ecs-onboard/` |
+| 豆包（本地任务模式） | `%LOCALAPPDATA%\Doubao\User Data\Default\.doubao\agent_mode\workspace\.user_skills\` |
+| Cursor / Cline | 无原生技能机制，把 `SKILL.md` 当 rule 引入 |
+
+macOS / Linux 上不需要 `install.ps1`，直接 `bash skills/aliyun-ecs-onboard/scripts/install.sh` 装阿里云 CLI 即可（也可以 `cp -r` 技能目录到上面的位置）。
+
+**没有审批守卫的宿主**（豆包、裸 CLI Agent）少了 `fail closed` 保护，破坏性命令要靠 Agent 自己先问——`SKILL.md` 红线第 4 条已写明。
 
 ## 它会做什么
 
@@ -160,10 +177,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 
 ## 兼容性
 
-- **Windows only**：脚本是 PowerShell 5.1（不是 7 专属写法），依赖 Windows 注册表与 ACL 收紧。Linux/macOS 用户可以自己按 `SKILL.md` 的流程手搓，脚本不适用。
-- **只支持 Linux 实例**：Workbench CLI 的限制。
-- **依赖两个 CLI 的输出格式**：Workbench CLI 升级后，插件里的补丁可能失效 —— 装之前花十分钟看一遍 `lib/index.js` 是合理成本。
+| 维度 | 支持 |
+|---|---|
+| 开发机 | Windows（PowerShell 5.1+）、macOS、Linux |
+| 宿主 Agent | 任何能执行本地命令、能读写文件的 Agent |
+| 目标实例 | Linux 与 Windows，有无公网 IP 均可 |
+| 传输通道 | Cloud Assistant（默认，跨 OS、跨实例类型）／Workbench CLI（仅 Windows 开发机）／SSH |
+
+细节：
+
+- **默认通道是云助手**（`aliyun ecs RunCommand`）：只要阿里云 CLI，不需要 Workbench，也不需要公网 IP，Linux/Windows 实例都能连。
+- **Workbench CLI 是 Windows 客户端**，且只能连 Linux 实例。macOS/Linux 用户用不到它，功能也不缺。
+- **POSIX 端依赖 `python3`**：`scripts/ecs_ops.py` 是唯一的跨平台实现，`.sh` 只是转发壳；Windows 无 python 时退回 `.ps1`。
 - **分页有上限**：结果数正好等于 limit 时只给提示，不会自动翻页。用更细的过滤条件。
+- 完整的 OS × Agent × 传输 × 凭证矩阵见 `skills/aliyun-ecs-onboard/references/portability.md`。
 
 ## 相关
 
