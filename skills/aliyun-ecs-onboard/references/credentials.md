@@ -27,7 +27,7 @@
 ## 收敛到最小权限（推荐生产照做）
 
 1. RAM 控制台新建专用 RAM 用户（如 `agent-ecs`），不开控制台登录，只给程序访问。
-2. 授权策略收窄到具体实例 ARN：
+2. 授权策略收窄到具体实例 ARN（把 `<地域>` 和 `<实例ID>` 换成你自己的，别照抄）：
 
 ```json
 {
@@ -44,7 +44,7 @@
         "ecs:DescribeCloudAssistantStatus"
       ],
       "Resource": [
-        "acs:ecs:cn-shenzhen:*:instance/i-wz9iw7zex655ul94qfhf"
+        "acs:ecs:<地域>:*:instance/<实例ID>"
       ]
     },
     {
