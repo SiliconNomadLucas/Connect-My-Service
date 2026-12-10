@@ -137,6 +137,36 @@ aliyun ecs RunCommand --profile ecs-ops --RegionId <地域> --InstanceId.1 i-oth
 
 第 3、4 条**必须是拒绝**。如果通过了，说明策略写宽了（大概率 `Resource` 还留着 `*`），回去改。
 
+## 方案 B 的一个硬限制：Workbench 通道用不了
+
+`workbench exec` 的登录动作是 `ecs-workbench:LoginECSInstance`，**这个动作不支持资源级授权**。实测过：
+
+| 策略写法 | `workbench exec` 结果 |
+|---|---|
+| `Resource: ["acs:ecs-workbench:<地域>:*:instance/<id>"]` | 403 `Forbidden.Unauthorized` |
+| `Resource: ["*"]` | 成功 |
+
+也就是说，想让 Workbench 通道长期可用，就得给它 `*` —— 那等于允许这把 AK 登录账号内**任意一台**实例，最小权限当场作废。**两者不可兼得。**
+
+本技能的取舍：
+
+- **方案 B（收窄 AK）默认走 Cloud Assistant 通道**（`aliyun ecs RunCommand`），能力完全够用：执行命令、读输出、传文件都支持，也不需要公网 IP。
+- `doctor` 会据此把 `preferred_transport` 报成 `aliyun` 而不是 `workbench`（判据：`credential.expires_at = null`，即长期凭证）。
+- 若你坚持要 Workbench 通道（例如依赖 dsh 插件的 `ecs_deploy` / `ecs_snapshot`），那就让 Workbench 继续用 OAuth profile（`workbench config` 里 `aliyun_profile` 指向 OAuth 那个），代价是每约 3 小时要重新授权一次。**两条通道可以并存**：技能走随时可用的云助手，插件走会过期的 Workbench。
+
+## 步骤 5：让技能和 Workbench 各用各的（可选）
+
+如果 `~/.workbench/config.json` 里 `aliyun_profile` 仍指向 OAuth profile，先看它现在指向谁：
+
+```bash
+cat ~/.workbench/config.json     # 注意：里面有 profile 名，没有密钥；不要贴到聊天里
+```
+
+- 想让插件也用长期凭证 → 把 `aliyun_profile` 改成 `ecs-ops`（**但 `ecs_deploy` / `ecs_exec` 会 403**，见上一节）。
+- 想让插件保持可用 → 不动它，继续指向 OAuth profile；技能自己走云助手，互不影响。
+
+改之前先备份：`cp ~/.workbench/config.json ~/.workbench/config.json.bak`。
+
 ## 轮换与撤销
 
 **轮换**（建议每 90 天，或怀疑泄露时立刻做）：

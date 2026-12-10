@@ -263,11 +263,22 @@ def transports(aliyun, wb, ssh):
     return out
 
 
-def preferred_transport(ali):
-    if ali.get("workbench"):
+def preferred_transport(ali, cred=None):
+    """Pick the channel the agent should use first.
+
+    Workbench is normally the nicer channel on Windows, but its login step needs
+    `ecs-workbench:LoginECSInstance`, an action that does NOT support resource-level
+    authorisation (verified: instance-scoped ARN is still denied, only "*" works).
+    A scoped RAM user therefore cannot use it, and a long-lived AK with no expiry is
+    a strong signal that the credential is exactly that. Prefer Cloud Assistant there.
+    """
+    long_lived_ak = bool(cred) and cred.get("source") == "profile" and cred.get("expires_at") is None
+    if ali.get("workbench") and not long_lived_ak:
         return "workbench"
     if ali.get("aliyun"):
         return "aliyun"
+    if ali.get("workbench"):
+        return "workbench"
     if ali.get("ssh"):
         return "ssh"
     return None
@@ -335,7 +346,8 @@ def cmd_doctor(args):
         },
         "credential": cred,
         "transports": transports_list,
-        "preferred_transport": preferred_transport({"workbench": wb_bin, "aliyun": ali_bin, "ssh": ssh_bin}),
+        "preferred_transport": preferred_transport(
+            {"workbench": wb_bin, "aliyun": ali_bin, "ssh": ssh_bin}, cred),
         "credential_probe": probe,
         "anchor": {"path": str(anchor), "exists": anchor.is_file()},
         "workspace": str(Path(args.workspace).resolve()),

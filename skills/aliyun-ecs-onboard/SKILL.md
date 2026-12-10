@@ -175,6 +175,7 @@ python3 ecs_ops.py connect --workspace "<工作区>" --region cn-shenzhen --inst
 - **报错在骗人** → `profile configuration failed` 十有八九是 profile 缺 `region_id`，跑 `fix` 就好，别去重新授权。
 - **"有 refresh token" ≠ 可用** → STS 会过期，必须比 `expires_at` 和当前时间。
 - **OAuth 的 STS 不会自动续期** → 约 3 小时后 CLI 只会报 `ConfigurationError`，不会自己刷新。别向用户承诺"配置一次永远不用管"；要长期免打扰就上方案 B（专用 RAM 用户 + AK，`expires_at = null`）。
+- **长期 AK 下别用 Workbench 通道** → `ecs-workbench:LoginECSInstance` 不支持资源级收窄，收窄过的 AK 一律 403。`doctor` 此时会把 `preferred_transport` 报成 `aliyun`，照它走云助手。详见 `references/credentials.md`。
 - **RunCommand 与 DescribeInvocationResults 参数不同** → 前者用 `--InstanceId.1`（数组），后者用 `--InstanceId`。写错时 CLI 只说"不是有效参数"。
 - **Cloud Assistant 输出是 base64** → 不解码会看到乱码。
 - **工具突然消失** → dsh 的 `peerDependencies` 版本门，静默不加载，宿主不报错。

@@ -32,6 +32,10 @@
 - `ecs:DeleteInstance` → `Forbidden.RAM` / 403（策略未授予，符合预期）；
 - 向未授权实例 `ecs:RunCommand` → `Forbidden.RAM` / 403（**资源级收窄确实生效**）；
 - 授权实例上 `ecs_ops.py run` → 命令执行成功，exit 0。
+- `workbench exec` 在收窄 AK 下 → `Forbidden.Unauthorized`（`ecs-workbench:LoginECSInstance`）。
+  该动作**不支持资源级授权**：实例级 ARN 仍被拒，只有 `Resource: "*"` 才通过 ——
+  而 `*` 等于允许登录账号内任意实例，最小权限作废。故 `doctor` 现在对长期 AK 把
+  `preferred_transport` 报成 `aliyun`（云助手通道），Workbench 留给 OAuth 场景。
 
 注：`DescribeInstances` 等查询接口不支持资源级授权，只能 `Resource: "*"`，
 因此该 AK 能看到账号内实例的名称与 IP（但改不了任何一台）。这一步无法再收窄，已在文档中写明。
