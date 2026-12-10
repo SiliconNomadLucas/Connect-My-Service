@@ -49,7 +49,7 @@ Agent 会自动完成：装 `dsh-workbench-ecs` 插件 → 装官方 Workbench C
 ### 安装技能
 
 ```powershell
-git clone <this-repo> connect-my-service
+git clone https://github.com/SiliconNomadLucas/Connect-My-Service.git connect-my-service
 cd connect-my-service
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 ```

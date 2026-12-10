@@ -42,7 +42,7 @@ None of this is speculation; all of it was hit and fixed on a real machine.
 **Requirements**: Windows 10/11, PowerShell 5.1+, an Alibaba Cloud account with the mobile app installed, and a **Linux** instance (Workbench CLI is Linux-only). No admin rights needed.
 
 ```powershell
-git clone <this-repo> connect-my-service
+git clone https://github.com/SiliconNomadLucas/Connect-My-Service.git connect-my-service
 cd connect-my-service
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 ```
