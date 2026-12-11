@@ -39,15 +39,52 @@ None of this is speculation; all of it was hit and fixed on a real machine.
 
 ## Quick start
 
-**Requirements**: Windows 10/11, PowerShell 5.1+, an Alibaba Cloud account with the mobile app installed, and a **Linux** instance (Workbench CLI is Linux-only). No admin rights needed.
+### Hand the agent one sentence
 
-```powershell
-git clone https://github.com/SiliconNomadLucas/Connect-My-Service.git connect-my-service
-cd connect-my-service
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+```
+Use https://github.com/SiliconNomadLucas/Connect-My-Service as a skill to connect to my server
 ```
 
-Then start a **new session** so the skill is picked up, and say:
+The agent follows [`AGENT_START.md`](AGENT_START.md): it downloads the single file and runs it.
+**No clone, no install, no new session** — it works in the current turn. The user only scans a QR code.
+
+### Or run one command yourself (no git required)
+
+Windows PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/SiliconNomadLucas/Connect-My-Service/main/dist/cms.ps1 | iex
+```
+
+macOS / Linux:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/SiliconNomadLucas/Connect-My-Service/main/dist/cms.py -o /tmp/cms.py
+python3 /tmp/cms.py doctor
+```
+
+`dist/cms.py` is a ~50 KB single-file build with every script and the remote health payload embedded.
+`cms.ps1` falls back to the bundled PowerShell implementation when Python is missing.
+
+### Install as a skill (optional, not a prerequisite)
+
+```powershell
+irm https://raw.githubusercontent.com/SiliconNomadLucas/Connect-My-Service/main/install.ps1 | iex
+```
+
+It detects which hosts are installed (WorkBuddy, Doubao, Codex, Claude Code) and writes the skill into
+every **global** skill directory. Project-scoped roots (DSH `<ws>/.dsh/skills`, Antigravity
+`<ws>/.agents/skills`) need an explicit workspace. `ok:true` depends only on the Alibaba Cloud CLI
+being present — Workbench and the dsh plugin are optional enhancements.
+
+Then start a **new session** — skill lists are injected at session start and never hot-reload.
+
+**Requirements**: an Alibaba Cloud account with the mobile app installed (for the QR scan), Windows
+10/11 / macOS / Linux, and an **ECS** instance (Linux or Windows, public IP optional).
+Lite servers (SWAS) are **not** covered — they do not appear in ECS `DescribeInstances`.
+No admin rights, no git, Python optional.
+
+Then say:
 
 ```
 connect to my server
@@ -60,11 +97,11 @@ install docker on it
 
 | Step | Script | Notes |
 |---|---|---|
-| 1. Probe | `doctor.ps1` | Locates the three binaries, reads plugin versions, proves the credential with a **real API call** |
-| 2. Install | `install.ps1` | Installs only what is missing, into every dsh profile |
-| 3. Authenticate | `login.ps1` | Starts OAuth, captures the authorize URL, opens the QR page, polls until the token lands |
-| 4. Connect | `connect.ps1` | Discovers instances, writes the anchor, runs the read-only health check |
-| 5. Hand over | — | Confirms the 11 tools and prints an instance summary |
+| 1. Probe | `doctor` | Locates CLIs, reads the credential ladder, reports `runtimes` / `hosts` / `home_writable`, proves the credential with a **real API call** |
+| 2. Install | `install.ps1` | Installs only what is missing; `ok` depends on the cloud CLI alone |
+| 3. Authenticate | `login` | Starts OAuth, captures the authorize URL, hands over `qr_path` + `login_url`, polls until the token lands |
+| 4. Connect | `connect` | Discovers instances, writes the anchor, runs the read-only health check |
+| 5. Hand over | — | Confirms the instance table and states the identity + revocation path |
 
 Every script emits **a single line of JSON**, so the agent parses fields instead of guessing from prose. That is what makes the automation survive.
 

@@ -50,12 +50,20 @@ Linux          Claude Code    SSH                环境变量 AK/STS
 
 | 宿主 | 安装位置 | 备注 |
 |---|---|---|
-| WorkBuddy | `~/.workbuddy/skills/aliyun-ecs-onboard/` | 仓库根 `install.ps1` 的默认目标 |
-| dsh | 按宿主技能目录约定 | 另可选装 `dsh-workbench-ecs` 插件获得 11 个 `ecs_*` 工具 |
+| WorkBuddy | `~/.workbuddy/skills/aliyun-ecs-onboard/` | 仓库根 `install.ps1` 的默认目标之一（自动探测） |
+| DSH | `<workspace>/.dsh/skills/aliyun-ecs-onboard/` | 项目级。另可选装 `dsh-workbench-ecs` 插件获得 11 个 `ecs_*` 工具 |
+| 豆包（本地任务模式） | `%LOCALAPPDATA%\Doubao\User Data\Default\.doubao\agent_mode\workspace\.skills\` | **不是 `.user_skills`**；路径随客户端版本变化，装完用 `hosts` 复核 |
+| Codex CLI | `~/.codex/skills/` 与 `~/.agents/skills/` | 两处都扫；项目级 `.agents/skills/`；指令文件 `~/.codex/AGENTS.md` |
 | Claude Code | `~/.claude/skills/aliyun-ecs-onboard/` | 目录名必须等于 frontmatter 的 `name` |
-| 豆包（本地任务模式） | `%LOCALAPPDATA%\Doubao\User Data\Default\.doubao\agent_mode\workspace\.user_skills\` | 路径可能随客户端版本变化，装完用"看看我服务器什么状态"验证：它开始跑脚本而不是回"做不到"，即已加载 |
+| Antigravity | `<workspace>/.agents/skills/aliyun-ecs-onboard/` | **无全局技能目录**；全局用 `~/.gemini/AGENTS.md` 指路 |
 | Cursor / Cline | 无原生技能机制 | 把 `SKILL.md` 作为 rule 引入，或让 Agent 直接读这个文件 |
-| 裸 shell Agent | 任意目录 | 直接 `python3 scripts/ecs_ops.py doctor` |
+| 裸 shell Agent | 任意目录 | 直接 `python3 scripts/ecs_ops.py doctor`，或用单文件 `dist/cms.py` |
+
+完整差异（含沙箱、审批、实测状态）见 [`hosts.md`](hosts.md)。驱动这张表的是
+`ecs_ops.py hosts` 的探测结果，不是记忆。
+
+**没必要安装的理由**：只拿到仓库 URL 时，直接下载 `dist/cms.py` 单文件运行，当次即可连上，
+不需要任何技能目录。安装只解决"以后不用再贴 URL"。
 
 硬性前提（缺一不可）：
 
@@ -65,6 +73,7 @@ Linux          Claude Code    SSH                环境变量 AK/STS
 
 **没有审批守卫的宿主**（豆包、裸 CLI Agent）少了 dsh 插件的 `fail closed` 保护，
 破坏性命令必须由 Agent 自己先问用户 —— 见 `SKILL.md` 红线第 4 条。
+**Codex 默认沙箱禁网且禁写 home**，凭证无法持久化，当次可用但第二天要重扫 —— 见 `hosts.md`。
 
 ## 四、JSON 契约
 

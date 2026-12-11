@@ -9,7 +9,7 @@
 
 [CmdletBinding()]
 param(
-  [string[]]$Components = @('workbench', 'aliyun', 'plugin'),
+  [string[]]$Components = @(),
   [string]$PluginVersion = '0.11.1',
   [string]$WorkbenchInstaller = 'https://workbench-cli.oss-cn-hangzhou.aliyuncs.com/install.ps1',
   [string]$AliyunZip = 'https://aliyuncli.alicdn.com/aliyun-cli-windows-latest-amd64.zip'
@@ -71,11 +71,25 @@ function Find-Dsh {
 
 $result = [ordered]@{
   ok = $false
+  required = [ordered]@{}
+  optional = [ordered]@{}
   workbench = $null
   aliyun = $null
   plugin = @()
   steps = @()
   errors = @()
+  optional_errors = @()
+}
+
+# Decide which parts to install from evidence, never from assumption. The plugin only
+# exists for dsh hosts; Workbench is a Windows-only client that the Cloud Assistant
+# channel does not need. Defaulting to all three made every non-dsh host report
+# ok:false, which agents then retried forever.
+if ($Components.Count -eq 0) {
+  $Components = @('aliyun')
+  if (Find-Dsh) { $Components += 'plugin' }
+  if (Find-Workbench) { $Components += 'workbench' }
+  $log += [ordered]@{ step = 'plan'; status = 'auto'; components = ($Components -join ',') }
 }
 
 # --- 1. Workbench CLI ---------------------------------------------------------
@@ -90,7 +104,7 @@ if ($Components -contains 'workbench') {
       & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $tmp 2>&1 | ForEach-Object { $log += [ordered]@{ step = 'workbench'; status = 'installer-output'; line = [string]$_ } }
       Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
     } catch {
-      $result.errors += ('workbench: ' + $_.Exception.Message)
+      $result.optional_errors += ('workbench: ' + $_.Exception.Message)
     }
     $wb = Find-Workbench
     if (-not $wb) {
@@ -174,5 +188,14 @@ if ($Components -contains 'plugin') {
 }
 
 $result.steps = $log
-$result.ok = [bool]($result.workbench -and $result.aliyun -and (@($result.plugin | Where-Object { $_.ok }).Count -gt 0) -and $result.errors.Count -eq 0)
+$result.required = [ordered]@{ aliyun = [bool]$result.aliyun }
+$result.optional = [ordered]@{
+  workbench = [bool]$result.workbench
+  plugin = [bool](@($result.plugin | Where-Object { $_.ok }).Count -gt 0)
+}
+$result.optional_ok = [bool]($result.optional.workbench -or $result.optional.plugin)
+# Only the required part decides success. `aliyun` is what every transport needs;
+# Workbench and the dsh plugin are enhancements, so their failure must not turn a
+# usable environment into ok:false.
+$result.ok = [bool]($result.aliyun -and $result.errors.Count -eq 0)
 $result | ConvertTo-Json -Depth 8 -Compress

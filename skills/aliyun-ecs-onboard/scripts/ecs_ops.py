@@ -25,13 +25,26 @@ import os
 import platform
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
+import urllib.request
 import webbrowser
+import zipfile
 from pathlib import Path
+
+VERSION = "1.2.0"
+BUILD = "source"  # tools/build_single.py rewrites this with the source digest
+
+# Payload files normally live next to this script. dist/cms.py embeds their text
+# here so a single downloaded file can run with no checkout at all.
+_EMBEDDED = {}
+
+SKILL_NAME = "aliyun-ecs-onboard"
 
 ENV_KEYS = (
     "ALIBABA_CLOUD_ACCESS_KEY_ID",
@@ -98,6 +111,95 @@ def find_workbench():
         r"C:\Program Files\workbench\workbench.exe",
     ]
     return find_exe(["workbench", "workbench.exe"], cands)
+
+
+def load_payload(name):
+    """Return a bundled text payload: embedded copy first, sibling file second."""
+    if name in _EMBEDDED:
+        return _EMBEDDED[name]
+    p = Path(__file__).with_name(name)
+    if p.is_file():
+        try:
+            return p.read_text(encoding="utf-8")
+        except OSError:
+            return None
+    return None
+
+
+def detect_runtimes():
+    """What can actually run things here. Agents must pick by observation, not assumption."""
+    names = ("python3", "python", "py", "powershell", "pwsh", "bash", "sh", "curl", "git")
+    found = {}
+    for n in names:
+        found[n] = shutil.which(n)
+    found["current"] = {
+        "executable": sys.executable,
+        "version": platform.python_version(),
+        "impl": "single-file" if _EMBEDDED else "source",
+    }
+    return found
+
+
+def home_writable():
+    """Sandbox probe: a read-only host cannot persist credentials, so tell the user."""
+    probe_dir = Path.home() / ".aliyun-ecs-onboard"
+    try:
+        probe_dir.mkdir(parents=True, exist_ok=True)
+        f = probe_dir / ".write-probe"
+        f.write_text("ok", encoding="utf-8")
+        f.unlink()
+        return True, None
+    except OSError as exc:
+        return False, str(exc)[:200]
+
+
+def detect_hosts(workspace):
+    """Which agent hosts are installed, and where each one loads skills from.
+
+    Verified paths (2026-12):
+      workbuddy   ~/.workbuddy/skills                      global
+      doubao      %LOCALAPPDATA%/Doubao/.../workspace/.skills  global (version-dependent)
+      codex       ~/.codex/skills + ~/.agents/skills        global
+      claude      ~/.claude/skills                          global
+      dsh         <workspace>/.dsh/skills                   project-only
+      antigravity <workspace>/.agents/skills                project-only
+    """
+    home = Path.home()
+    ws = Path(workspace).resolve()
+    out = []
+
+    def add(host, scope, path, note=None, supported=True):
+        p = Path(path)
+        out.append({
+            "host": host,
+            "scope": scope,
+            "path": str(p),
+            "exists": p.is_dir(),
+            "skill_supported": supported,
+            "note": note,
+        })
+
+    if (home / ".workbuddy").is_dir():
+        add("workbuddy", "global", home / ".workbuddy" / "skills")
+    local = os.environ.get("LOCALAPPDATA") or ""
+    if local and (Path(local) / "Doubao").is_dir():
+        add("doubao", "global",
+            Path(local) / "Doubao" / "User Data" / "Default" / ".doubao"
+            / "agent_mode" / "workspace" / ".skills",
+            note="路径随豆包客户端版本变化，未命中时用 --target 指定")
+    if (home / ".codex").is_dir():
+        add("codex", "global", home / ".codex" / "skills")
+        add("codex", "global", home / ".agents" / "skills",
+            note="agent-skills 标准路径，Codex 同样扫描")
+    if (home / ".claude").is_dir():
+        add("claude", "global", home / ".claude" / "skills")
+    if (home / ".dsh").is_dir() or (ws / ".dsh").is_dir():
+        add("dsh", "project", ws / ".dsh" / "skills",
+            note="DSH 技能为工作区级：<workspace>/.dsh/skills/<name>/SKILL.md")
+    if (ws / ".agents").is_dir() or (home / ".gemini").is_dir() or (ws / "AGENTS.md").is_file():
+        add("antigravity", "project", ws / ".agents" / "skills",
+            note="Antigravity 技能仅项目级；全局用法见 ~/.gemini/AGENTS.md 指引")
+    return out
 
 
 def run_cli(argv, timeout=120):
@@ -331,14 +433,27 @@ def cmd_doctor(args):
     if core_ok and cred["profile_region_missing"]:
         core_ok = False
 
+    hosts = detect_hosts(args.workspace)
+    runtimes = detect_runtimes()
+    writable, write_err = home_writable()
+    if not writable:
+        hints.append("宿主沙箱禁止写入用户目录：凭证存不下来，下次仍需重新授权（Codex 请放宽 sandbox 或用环境变量 AK）")
+    if hosts and not any(h["exists"] for h in hosts):
+        hints.append("检测到宿主但没有技能目录：运行 install-skill 装进去，或改用单文件路径（不需要安装）")
+
     emit({
         "ok": core_ok,
+        "version": {"skill": VERSION, "build": BUILD},
         "platform": {
             "os": platform.system().lower(),
             "release": platform.release(),
             "python": platform.python_version(),
             "impl": "portable",
+            "home_writable": writable,
+            "home_write_error": write_err,
         },
+        "runtimes": runtimes,
+        "hosts": hosts,
         "clients": {
             "aliyun": {"path": ali_bin, "version": ali_version},
             "workbench": {"path": wb_bin},
@@ -355,6 +470,7 @@ def cmd_doctor(args):
         "errors": errors,
     })
     return 0
+
 
 
 def cmd_fix(args):
@@ -583,6 +699,7 @@ def cmd_run(args):
 # ------------------------------------------------------------------- login -----
 AUTHORIZE_RE = re.compile(r"https://signin\.aliyun\.com/oauth2/v1/auth\S+")
 QR_ENTRY = "https://account.aliyun.com/login/login.htm?oauth_callback="
+OAUTH_PORT = 12345  # fixed by the aliyun CLI callback listener
 
 
 def state_dir():
@@ -641,6 +758,47 @@ def render_qr(text, name="oauth-qr.png"):
         return None
 
 
+def port_busy(port):
+    s = socket.socket()
+    try:
+        s.settimeout(0.4)
+        return s.connect_ex(("127.0.0.1", int(port))) == 0
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def _launch_oauth(ali_bin, prof, site_type, url_timeout):
+    """Start `aliyun configure --mode OAuth` and grab the authorize URL from its output."""
+    argv = [ali_bin, "configure", "--mode", "OAuth", "--profile", prof,
+            "--oauth-site-type", site_type]
+    lines = []
+    proc = subprocess.Popen(
+        argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+    )
+
+    def pump():
+        for line in proc.stdout:
+            lines.append(line.rstrip())
+
+    threading.Thread(target=pump, daemon=True).start()
+
+    url = None
+    deadline = time.time() + url_timeout
+    while time.time() < deadline:
+        for line in list(lines):
+            m = AUTHORIZE_RE.search(line)
+            if m:
+                url = m.group(0).strip()
+                break
+        if url or proc.poll() is not None:
+            break
+        time.sleep(0.5)
+    return proc, url, lines
+
+
 def cmd_login(args):
     cred = credential_state()
     action = args.action
@@ -676,25 +834,36 @@ def cmd_login(args):
 
     if action == "check":
         running = load_state()
-        if cred["state"] == "ready":
+        alive = bool(running) and pid_alive(running.get("pid"))
+        # Judge the flow first, the credential second. A still-running flow can coexist
+        # with a still-valid credential (that happens on `start --force`), and reporting
+        # "ready" then would orphan the process and leave 127.0.0.1:12345 occupied.
+        if alive:
+            emit({
+                "ok": False,
+                "action": "check",
+                "state": "pending",
+                "credential": cred,
+                "url": running.get("url"),
+                "login_url": running.get("login_url"),
+                "qr_path": running.get("qr_path"),
+                "pid": running.get("pid"),
+                "hint": "等待扫码确认",
+            })
+            return 0
+        if running:
             clear_state()
+        if cred["state"] == "ready":
             emit({"ok": True, "action": "check", "state": "ready", "credential": cred,
                   "hint": "凭证已就绪"})
             return 0
-        if not running:
-            emit({"ok": False, "action": "check", "state": "idle", "credential": cred,
-                  "hint": "没有进行中的授权流程，运行 login start"})
-            return 0
-        alive = pid_alive(running.get("pid"))
         emit({
             "ok": False,
             "action": "check",
-            "state": "pending" if alive else "failed",
-            "url": running.get("url"),
-            "login_url": running.get("login_url"),
-            "qr_path": running.get("qr_path"),
-            "pid": running.get("pid"),
-            "hint": "等待扫码确认" if alive else "授权进程已退出，重跑 login start",
+            "state": "failed" if running else "idle",
+            "credential": cred,
+            "hint": "授权进程已退出且凭证不可用，重跑 login start" if running
+                    else "没有进行中的授权流程，运行 login start",
         })
         return 0
 
@@ -709,32 +878,36 @@ def cmd_login(args):
         return fail("aliyun CLI 未安装，无法发起授权", error_code="no-cli")
 
     prof = args.profile or (cred.get("profile") or "default")
-    argv = [ali_bin, "configure", "--mode", "OAuth", "--profile", prof,
-            "--oauth-site-type", args.site_type]
 
-    lines = []
-    proc = subprocess.Popen(
-        argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
-    )
-
-    def pump():
-        for line in proc.stdout:
-            lines.append(line.rstrip())
-
-    threading.Thread(target=pump, daemon=True).start()
-
-    url = None
-    deadline = time.time() + args.url_timeout
-    while time.time() < deadline:
-        for line in list(lines):
-            m = AUTHORIZE_RE.search(line)
-            if m:
-                url = m.group(0).strip()
+    # A previous attempt may still be sitting on the OAuth callback port. Kill it
+    # before launching, otherwise the new flow fails to bind 127.0.0.1:12345.
+    stale = load_state()
+    if stale and pid_alive(stale.get("pid")):
+        try:
+            os.kill(int(stale["pid"]), 15)
+        except OSError:
+            pass
+        for _ in range(30):
+            if not pid_alive(stale["pid"]):
                 break
-        if url or proc.poll() is not None:
+            time.sleep(0.1)
+    clear_state()
+
+    for _ in range(30):
+        if not port_busy(OAUTH_PORT):
             break
-        time.sleep(0.5)
+        time.sleep(0.1)
+    else:
+        return fail(
+            "127.0.0.1:%d 被其它进程占用，OAuth 回调无法建立；先结束占用该端口的进程再试" % OAUTH_PORT,
+            action="start", state="failed", error_code="port-busy")
+
+    proc, url, lines = _launch_oauth(ali_bin, prof, args.site_type, args.url_timeout)
+    tail_lower = " ".join(lines[-4:]).lower()
+    if not url and any(k in tail_lower for k in ("in use", "bind", "already")):
+        # One retry: the port can still be draining from the previous process.
+        proc, url, lines = _launch_oauth(ali_bin, prof, args.site_type, args.url_timeout)
+        tail_lower = " ".join(lines[-4:]).lower()
 
     if not url:
         try:
@@ -850,11 +1023,10 @@ def cmd_connect(args):
     if args.health and chosen:
         family = (chosen.get("os_type") or "linux").lower()
         script_name = "remote-health.ps1" if family.startswith("win") else "remote-health.sh"
-        script_path = Path(__file__).with_name(script_name)
-        if not script_path.is_file():
+        script = load_payload(script_name)
+        if not script:
             result["errors"].append("%s 缺失" % script_name)
         else:
-            script = script_path.read_text(encoding="utf-8")
             region = chosen.get("region_id") or profile_region()
             if transport == "ssh":
                 target = args.ssh_target or ("root@" + str(chosen.get("public_ip")))
@@ -880,9 +1052,138 @@ def cmd_connect(args):
     return 0
 
 
+# ------------------------------------------------------- hosts / install -----
+REPO_ZIP = "https://codeload.github.com/SiliconNomadLucas/Connect-My-Service/zip/refs/heads/main"
+
+
+def cmd_hosts(args):
+    hosts = detect_hosts(args.workspace)
+    emit({
+        "ok": True,
+        "workspace": str(Path(args.workspace).resolve()),
+        "detected": sorted({h["host"] for h in hosts}),
+        "hosts": hosts,
+        "hint": "install-skill --host auto 写入以上全部目录；不想安装可直接用单文件 dist/cms.py",
+    })
+    return 0
+
+
+def _skill_source(args):
+    """Return (skill_dir, temp_dir, error). Temp dir is always cleaned by the caller."""
+    if args.source:
+        return Path(args.source).expanduser().resolve(), None, None
+    tmp = Path(tempfile.mkdtemp(prefix="cms-zip-"))
+    zpath = tmp / "repo.zip"
+    try:
+        urllib.request.urlretrieve(args.zip_url, zpath)
+    except Exception as exc:  # noqa: BLE001 - network errors vary by platform
+        return None, tmp, "下载失败: %s" % exc
+    try:
+        with zipfile.ZipFile(zpath) as z:
+            z.extractall(tmp)
+    except (zipfile.BadZipFile, OSError) as exc:
+        return None, tmp, "解压失败: %s" % exc
+    # The archive's inner folder name changes with branch/tag/repo name. Never hardcode it.
+    for pattern in ("*/skills/%s/SKILL.md" % SKILL_NAME, "skills/%s/SKILL.md" % SKILL_NAME):
+        hits = sorted(tmp.glob(pattern))
+        if hits:
+            return hits[0].parent, tmp, None
+    return None, tmp, "压缩包里没有 skills/%s" % SKILL_NAME
+
+
+def _copy_skill(src, dest):
+    files = []
+    if (src / "SKILL.md").is_file():
+        files.append(src / "SKILL.md")
+    for sub in ("scripts", "references"):
+        d = src / sub
+        if d.is_dir():
+            files.extend(f for f in d.rglob("*") if f.is_file())
+    changed = 0
+    for f in files:
+        rel = f.relative_to(src)
+        target = dest / rel
+        data = f.read_bytes()
+        if target.is_file() and target.read_bytes() == data:
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        if rel.suffix in (".sh", ".py"):
+            try:
+                os.chmod(target, 0o755)
+            except OSError:
+                pass
+        changed += 1
+    return changed, len(files)
+
+
+def cmd_install_skill(args):
+    src, tmp, err = _skill_source(args)
+    try:
+        if err:
+            return fail(err, error_code="source-failed")
+        if not (src / "SKILL.md").is_file():
+            return fail("source 目录里没有 SKILL.md: %s" % src, error_code="bad-source")
+
+        project_only = []
+        if args.target:
+            target = Path(args.target).expanduser()
+            selected = [{"host": "custom", "scope": "custom", "path": str(target)}]
+        elif args.host and args.host.strip().lower() != "auto":
+            want = {h.strip() for h in args.host.split(",") if h.strip()}
+            detected = detect_hosts(args.workspace)
+            selected = [h for h in detected if h["host"] in want]
+            if not selected:
+                return fail(
+                    "没有检测到这些宿主的技能目录: %s" % ", ".join(sorted(want)),
+                    error_code="host-missing",
+                    detected=sorted({h["host"] for h in detected}),
+                    hint="用 --target <目录> 手动指定，或直接用单文件 dist/cms.py")
+        else:
+            # Auto mode installs into global skill roots only. Project-scoped roots
+            # (dsh, antigravity) would otherwise land inside whatever directory the user
+            # happens to run from — including this repo, which is never what you want.
+            detected = detect_hosts(args.workspace)
+            selected = [h for h in detected if h["scope"] == "global"]
+            project_only = sorted({h["host"] for h in detected if h["scope"] != "global"})
+            if not selected:
+                return fail(
+                    "没有检测到全局技能目录；用 --target 指定，或直接用单文件（无需安装）",
+                    error_code="no-host", project_hosts=project_only)
+
+        targets = []
+        for h in selected:
+            dest = Path(h["path"]) / SKILL_NAME
+            changed, total = _copy_skill(src, dest)
+            status = "installed" if changed == total else ("updated" if changed else "unchanged")
+            targets.append({
+                "host": h["host"],
+                "scope": h["scope"],
+                "path": str(dest),
+                "status": status,
+                "files_changed": changed,
+                "files_total": total,
+                "restart_required": h["host"] in ("workbuddy", "doubao", "codex", "claude"),
+            })
+
+        emit({
+            "ok": True,
+            "action": "install-skill",
+            "source": str(src),
+            "targets": targets,
+            "project_hosts_skipped": project_only if not args.target and args.host.strip().lower() == "auto" else [],
+            "hint": "技能清单在会话开始时注入：装完必须新开一个会话才会出现",
+        })
+        return 0
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 # -------------------------------------------------------------------- main -----
 def build_parser():
     p = argparse.ArgumentParser(prog="ecs_ops.py", description="portable ECS ops for the onboarding skill")
+    p.add_argument("--version", action="version", version="cms %s (%s)" % (VERSION, BUILD))
     sub = p.add_subparsers(dest="cmd", required=True)
 
     d = sub.add_parser("doctor")
@@ -940,6 +1241,18 @@ def build_parser():
     lg.add_argument("--no-open", action="store_true")
     lg.add_argument("--force", action="store_true")
     lg.set_defaults(func=cmd_login)
+
+    h = sub.add_parser("hosts")
+    h.add_argument("--workspace", default=os.getcwd())
+    h.set_defaults(func=cmd_hosts)
+
+    ins = sub.add_parser("install-skill")
+    ins.add_argument("--workspace", default=os.getcwd())
+    ins.add_argument("--host", default="auto")
+    ins.add_argument("--target", default=None)
+    ins.add_argument("--source", default=None)
+    ins.add_argument("--zip-url", default=REPO_ZIP)
+    ins.set_defaults(func=cmd_install_skill)
 
     return p
 

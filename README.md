@@ -14,7 +14,8 @@
 
 > 「帮我连上我的服务器。」
 
-Agent 会自动完成：装 `dsh-workbench-ecs` 插件 → 装官方 Workbench CLI → 装阿里云 CLI → **扫码拿凭证** → 绑定 → 跨地域找实例 → 写入项目锚点 → 跑一次只读体检 → 把结果整理成一张表交给你。
+Agent 会按宿主自适应：装阿里云 CLI（有 dsh 才顺带装插件与 Workbench）→ **扫码拿凭证** → 跨地域找实例 → 写入项目锚点 → 跑一次只读体检 → 把结果整理成一张表交给你。
+也可以完全跳过安装：下载 [`dist/cms.py`](dist/cms.py) 单文件直接跑，当次就能连上。
 
 你全程只做一个动作：**用手机阿里云 App 扫一下屏幕上的二维码，点确认。**
 不用输账号密码，不用复制链接，不用粘贴 AccessKey，也不用记住实例 ID。
@@ -39,24 +40,54 @@ Agent 会自动完成：装 `dsh-workbench-ecs` 插件 → 装官方 Workbench C
 
 ## 快速开始
 
-### 前置条件
+### 最省事：把这句话发给 Agent
 
-- Windows 10 / 11，PowerShell 5.1+
-- 一个阿里云账号，手机装了**阿里云 App**（用于扫码）
-- 目标机器是 **Linux** 实例（Workbench CLI 只支持 Linux）
-- 无需管理员权限（阿里云 CLI 装在用户目录）
-
-### 安装技能
-
-```powershell
-git clone https://github.com/SiliconNomadLucas/Connect-My-Service.git connect-my-service
-cd connect-my-service
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+```
+请使用 https://github.com/SiliconNomadLucas/Connect-My-Service 这个skill链接我的服务器
 ```
 
-`install.ps1` 会把 `skills/` 下的技能复制到 `~/.workbuddy/skills/`。装完**新开一个会话**，技能才会被加载。
+Agent 读到仓库根的 [`AGENT_START.md`](AGENT_START.md) 后会自己下载单文件执行：**不 clone、不装技能、
+不新开会话**，当次就跑完。用户只做一个动作——扫码确认。
 
-也可以手动复制：把 `skills/aliyun-ecs-onboard/` 整个目录拷进 `~/.workbuddy/skills/` 即可，目录名必须保持 `aliyun-ecs-onboard`。
+### 手动一条命令（不需要 git）
+
+Windows PowerShell：
+
+```powershell
+irm https://raw.githubusercontent.com/SiliconNomadLucas/Connect-My-Service/main/dist/cms.ps1 | iex
+```
+
+macOS / Linux：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/SiliconNomadLucas/Connect-My-Service/main/dist/cms.py -o /tmp/cms.py
+python3 /tmp/cms.py doctor
+```
+
+`dist/cms.py` 是单文件构建产物（约 50 KB，内嵌全部逻辑与远端体检脚本），无需解压、无需技能目录、
+无需 `git`。`cms.ps1` 在没有 Python 的 Windows 上会自动回退到仓库内的 PowerShell 实现。
+输出一律是**一行 JSON**，Agent 按字段判断。
+
+### 想装成技能（可选，不是前置条件）
+
+装成技能后，以后的会话不必再贴 URL：
+
+```powershell
+irm https://raw.githubusercontent.com/SiliconNomadLucas/Connect-My-Service/main/install.ps1 | iex
+```
+
+它会自动探测已安装的宿主（WorkBuddy / 豆包 / Codex / Claude Code），把技能写进每个**全局**
+技能目录；项目级目录（DSH 的 `.dsh/skills`、Antigravity 的 `.agents/skills`）需要显式给工作区。
+`ok:true` 只取决于阿里云 CLI 是否就位——Workbench 与 dsh 插件是可选增强，装不上不算失败。
+
+装完**必须新开一个会话**：技能清单是会话开始时注入的，当次不会热加载。
+
+### 前置条件
+
+- 一个阿里云账号，手机装了**阿里云 App**（扫码用）
+- Windows 10/11、macOS 或 Linux
+- 目标是 **ECS 实例**（Linux / Windows 均可，有无公网 IP 均可）；**不含轻量应用服务器（SWAS）**
+- 无需管理员权限，无需 git；Python 不是必需（有则更稳）
 
 ### 用起来
 
@@ -94,16 +125,24 @@ aliyun configure switch -p ecs-ops              # 设为默认
 
 ### 在其他 Agent 上用
 
-技能本体就是一个 `SKILL.md`，任何能执行本地命令、能读写文件的 Agent 都能用。把它放进宿主的技能目录即可：
+技能本体就是一个 `SKILL.md`，任何能执行本地命令、能读写文件的 Agent 都能用。目录别凭记忆，
+跑 `python3 ecs_ops.py hosts` 看探测结果：
 
-| 宿主 | 位置 |
-|---|---|
-| WorkBuddy | `~/.workbuddy/skills/aliyun-ecs-onboard/` |
-| Claude Code | `~/.claude/skills/aliyun-ecs-onboard/` |
-| 豆包（本地任务模式） | `%LOCALAPPDATA%\Doubao\User Data\Default\.doubao\agent_mode\workspace\.user_skills\` |
-| Cursor / Cline | 无原生技能机制，把 `SKILL.md` 当 rule 引入 |
+| 宿主 | 全局技能目录 | 状态 |
+|---|---|---|
+| WorkBuddy | `~/.workbuddy/skills/` | ✅ 实测 |
+| 豆包（本地任务模式） | `%LOCALAPPDATA%\Doubao\User Data\Default\.doubao\agent_mode\workspace\.skills\`（**不是 `.user_skills`**） | ✅ 实测 |
+| Codex CLI | `~/.codex/skills/` 与 `~/.agents/skills/` | 🟡 目录已验证，触发未验证 |
+| DSH | `<工作区>/.dsh/skills/`（项目级） | 🟡 逆向自 `dsh-mobile-plugin` 的加载器 |
+| Claude Code | `~/.claude/skills/` | ⚪ 官方文档 |
+| Antigravity（反重力） | `<工作区>/.agents/skills/`（项目级；全局靠 `~/.gemini/AGENTS.md` 指路） | ⚪ 官方文档 |
 
-macOS / Linux 上不需要 `install.ps1`，直接 `bash skills/aliyun-ecs-onboard/scripts/install.sh` 装阿里云 CLI 即可（也可以 `cp -r` 技能目录到上面的位置）。
+✅ 实测 2026-12-11 · 本机 ｜ 🟡 部分验证 ｜ ⚪ 仅文档依据。完整矩阵（含沙箱、审批、补测清单）见
+[`references/hosts.md`](skills/aliyun-ecs-onboard/references/hosts.md)。
+
+一个宿主差异值得单独说：**Codex 默认沙箱禁网、禁写用户目录**，下载会失败、`~/.aliyun/config.json`
+写不进去——当次能连上，但**第二天要重扫**。要长期免扫码，得放宽 sandbox 或改用环境变量 AK；
+`doctor` 的 `platform.home_writable` 会如实报 `false`，不会假装成功。
 
 **没有审批守卫的宿主**（豆包、裸 CLI Agent）少了 `fail closed` 保护，破坏性命令要靠 Agent 自己先问——`SKILL.md` 红线第 4 条已写明。
 
@@ -175,23 +214,33 @@ macOS / Linux 上不需要 `install.ps1`，直接 `bash skills/aliyun-ecs-onboar
 
 ```
 .
+├── AGENT_START.md                   # 给 Agent 的可执行契约（只拿到 URL 时读这个）
+├── dist/
+│   ├── cms.py                       # 单文件构建产物：内嵌全部逻辑，下载即用
+│   └── cms.ps1                      # 无 Python 时回退到 PowerShell 实现
+├── tools/
+│   └── build_single.py              # 生成 dist/cms.py；CI 用 --check 防止产物过期
 ├── skills/
 │   └── aliyun-ecs-onboard/          # 技能本体（原样可安装）
 │       ├── SKILL.md                 # 五步流程、红线、决策表
 │       ├── scripts/
-│       │   ├── doctor.ps1           # 环境体检 + 凭证探针
-│       │   ├── install.ps1          # 装 workbench / aliyun / 插件
-│       │   ├── login.ps1            # OAuth 扫码（start / check / cancel / bind）
+│       │   ├── ecs_ops.py           # 跨平台核心：doctor/fix/hosts/install-skill/login/connect/run
+│       │   ├── doctor.ps1           # 无 Python 时的 PowerShell 实现
+│       │   ├── install.ps1          # 装 aliyun CLI（可选 workbench / dsh 插件）
+│       │   ├── login.ps1            # OAuth 扫码（start / check / cancel）
 │       │   ├── connect.ps1          # 发现实例 + 锚点 + 体检
 │       │   ├── make_qr.py           # 兜底二维码渲染（segno）
-│       │   └── remote-health.sh     # 远端只读体检脚本
+│       │   └── remote-health.sh     # 远端只读体检脚本（单文件构建会内嵌它）
 │       └── references/
+│           ├── hosts.md             # 六宿主矩阵：目录、沙箱、审批、实测状态
 │           ├── credentials.md       # 凭证模式、最小权限策略、撤销
+│           ├── portability.md       # OS × Agent × 传输 × 凭证矩阵
 │           ├── troubleshooting.md   # 症状 → 原因 → 处置
-│           └── tools.md             # 11 个工具 + 护栏语义
+│           └── tools.md             # 11 个插件工具 + 护栏语义
 ├── examples/prompts.md              # 真实提问示例与预期行为
-├── install.ps1                      # 把技能装进本地 skills 目录
-└── .github/workflows/validate.yml   # CI：校验 frontmatter、PS 语法、Python 语法
+├── install.ps1                      # 自动探测宿主并安装（也可从 URL 直跑）
+├── install.sh                       # POSIX 版本
+└── .github/workflows/validate.yml   # CI：frontmatter、语法、单文件同步、凭证扫描
 ```
 
 ## 兼容性
@@ -199,17 +248,19 @@ macOS / Linux 上不需要 `install.ps1`，直接 `bash skills/aliyun-ecs-onboar
 | 维度 | 支持 |
 |---|---|
 | 开发机 | Windows（PowerShell 5.1+）、macOS、Linux |
-| 宿主 Agent | 任何能执行本地命令、能读写文件的 Agent |
-| 目标实例 | Linux 与 Windows，有无公网 IP 均可 |
+| 宿主 Agent | 任何能执行本地命令、能读写文件的 Agent（WorkBuddy / 豆包 / Codex / DSH / Claude Code / Antigravity） |
+| 目标实例 | ECS 的 Linux 与 Windows，有无公网 IP 均可；**不含轻量应用服务器（SWAS）** |
 | 传输通道 | Cloud Assistant（默认，跨 OS、跨实例类型）／Workbench CLI（仅 Windows 开发机）／SSH |
+| 安装方式 | 单文件直跑（无需安装）／自动安装到各宿主技能目录 |
 
 细节：
 
 - **默认通道是云助手**（`aliyun ecs RunCommand`）：只要阿里云 CLI，不需要 Workbench，也不需要公网 IP，Linux/Windows 实例都能连。
 - **Workbench CLI 是 Windows 客户端**，且只能连 Linux 实例。macOS/Linux 用户用不到它，功能也不缺。
-- **POSIX 端依赖 `python3`**：`scripts/ecs_ops.py` 是唯一的跨平台实现，`.sh` 只是转发壳；Windows 无 python 时退回 `.ps1`。
+- **Python 不是必需**：有 Python 时走 `ecs_ops.py`（唯一跨平台实现）；没有时 `cms.ps1` / `install.ps1` 回退到 `.ps1` 实现，覆盖 `doctor` / `login` / `connect`。
+- **轻量应用服务器（SWAS）不在覆盖范围**：它不出现在 ECS 的 `DescribeInstances` 里，`discover` 会返回 0 台——这是范围问题，不是故障。
 - **分页有上限**：结果数正好等于 limit 时只给提示，不会自动翻页。用更细的过滤条件。
-- 完整的 OS × Agent × 传输 × 凭证矩阵见 `skills/aliyun-ecs-onboard/references/portability.md`。
+- 完整的 OS × Agent × 传输 × 凭证矩阵见 `references/portability.md`，宿主差异见 `references/hosts.md`。
 
 ## 相关
 

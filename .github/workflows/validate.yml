@@ -107,6 +107,65 @@ jobs:
           }
           if ($failed) { exit 1 }
 
+      - name: Check single-file build is current
+        shell: python
+        run: |
+          import subprocess, sys
+          p = subprocess.run([sys.executable, "tools/build_single.py", "--check"],
+                             capture_output=True, text=True)
+          print(p.stdout.strip() or p.stderr.strip())
+          sys.exit(p.returncode)
+
+      - name: Smoke test - install with no checkout context
+        shell: pwsh
+        run: |
+          # Simulate `irm <raw>/install.ps1 | iex`: $PSScriptRoot is empty and there is
+          # no skills/ directory next to the script. This used to throw
+          # "Cannot bind argument to parameter 'Path' because it is an empty string."
+          $tmp = Join-Path $env:RUNNER_TEMP 'cms-smoke'
+          New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+          $body = Get-Content -Raw ./install.ps1
+          $out = & ([scriptblock]::Create($body)) -SkillsRoot $tmp | Out-String
+          Write-Host $out
+          if ($out -notmatch '"ok":true') { Write-Host 'FAIL install.ps1 did not report ok:true'; exit 1 }
+          if (-not (Test-Path (Join-Path $tmp 'aliyun-ecs-onboard\SKILL.md'))) {
+            Write-Host 'FAIL skill was not copied'; exit 1
+          }
+
+      - name: Smoke test - install.ps1 ok semantics without dsh
+        shell: pwsh
+        run: |
+          # windows-latest has no dsh, so this is exactly the host profile that used to
+          # return ok:false because the optional plugin could not be installed.
+          $out = & powershell -NoProfile -ExecutionPolicy Bypass `
+            -File skills/aliyun-ecs-onboard/scripts/install.ps1 -Components aliyun | Out-String
+          Write-Host $out
+          if ($out -notmatch '"ok":true') { Write-Host 'FAIL ok is not true for a non-dsh host'; exit 1 }
+
+      - name: Check docs do not ship unverified install paths
+        shell: python
+        run: |
+          import pathlib, sys
+          bad = []
+          for name in ("README.md", "README.en.md", "AGENT_START.md",
+                       "skills/aliyun-ecs-onboard/SKILL.md"):
+              p = pathlib.Path(name)
+              if not p.is_file():
+                  continue
+              text = p.read_text(encoding="utf-8")
+              # git clone must never be the documented install path: clean Windows has no git
+              for line in text.splitlines():
+                  s = line.strip()
+                  if s.startswith("git clone https://github.com/SiliconNomadLucas"):
+                      bad.append(f"{name}: git clone used as an install step")
+              # The Doubao path was wrong once (.user_skills). Any mention must be a negation.
+              for i, line in enumerate(text.splitlines(), 1):
+                  if ".user_skills" in line and "not" not in line.lower() and "不是" not in line:
+                      bad.append(f"{name}:{i}: unqualified .user_skills path")
+          for b in bad:
+              print("FAIL " + b)
+          sys.exit(1 if bad else 0)
+
       - name: Check shell scripts stay LF
         shell: python
         run: |

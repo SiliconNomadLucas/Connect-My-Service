@@ -1,6 +1,6 @@
 ---
 name: aliyun-ecs-onboard
-description: 从零接通阿里云 ECS —— 自动装缺失的 CLI、用扫码 OAuth 拿到云凭证、跨地域找到实例、写入项目锚点、跑一次只读体检。适用于用户说"帮我连上我的服务器 / 阿里云服务器 / ECS"、"扫个码登录阿里云"、"看看我服务器什么状态"、"把项目部署到服务器"；也适用于排障（凭证过期、连不上实例、工具不见了）。跨 Windows / macOS / Linux，跨 Agent 宿主，不依赖特定插件。
+description: 从零接通阿里云 ECS —— 自动装缺失的 CLI、用扫码 OAuth 拿到云凭证、跨地域找到实例、写入项目锚点、跑一次只读体检。适用于用户说"帮我连上我的服务器 / 阿里云服务器 / ECS"、"扫个码登录阿里云"、"看看我服务器什么状态"、"把项目部署到服务器"；也适用于排障（凭证过期、连不上实例、工具不见了）。跨 Agent 宿主，不依赖特定插件；也支持"只拿到一个仓库 URL"的单文件入口，无需要安装即可当次连上。
 agent_created: true
 ---
 
@@ -15,16 +15,29 @@ agent_created: true
 不输账号密码、不复制链接、不粘贴密钥、不记实例 ID。
 若本机浏览器已有阿里云登录态，连扫码都省了。
 
+## 只拿到一个 URL？先读 `AGENT_START.md`
+
+用户说「请使用 https://github.com/SiliconNomadLucas/Connect-My-Service 这个 skill 连接我的服务器」
+时，**不要 git clone，也不要先装技能**。下载单文件直接跑，当次就能连上：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/SiliconNomadLucas/Connect-My-Service/main/dist/cms.py -o /tmp/cms.py
+python3 /tmp/cms.py doctor
+```
+
+单文件（`dist/cms.py`，约 50 KB）已内嵌全部逻辑与远端体检脚本，无依赖、无解压、无需技能目录。
+装成技能只是"以后不用每次贴 URL"的优化，**不是前置条件**。完整约定见仓库根 `AGENT_START.md`。
+
 ## 适用范围
 
 | 维度 | 支持 |
 |---|---|
-| 宿主 Agent | 任何能执行本地 shell 命令、能读写文件的 Agent（WorkBuddy / dsh / Claude Code / Cursor / Cline / 豆包本地任务模式 等） |
+| 宿主 Agent | 任何能执行本地 shell 命令、能读写文件的 Agent（WorkBuddy / DSH / Codex / Claude Code / 豆包本地任务模式 / Antigravity 等；目录与沙箱差异见 `references/hosts.md`） |
 | 开发机 | Windows（PowerShell 5.1+）、macOS、Linux |
-| 目标实例 | Linux 与 Windows，有无公网 IP 均可 |
+| 目标实例 | Linux 与 Windows，有无公网 IP 均可；**不含轻量应用服务器（SWAS）**——它不在 ECS 的 `DescribeInstances` 里，`discover` 会返回 0 台，那不是故障 |
 | 传输通道 | Cloud Assistant（`aliyun ecs RunCommand`，任何 OS 都行）／Workbench CLI（仅 Windows 开发机）／SSH（人工兜底） |
 
-**不假设宿主有 `ecs_*` 工具。** 有就优先用，没有就用 CLI 通道，效果一样。见 `references/portability.md`。
+**不假设宿主有 `ecs_*` 工具。** 有就优先用，没有就用 CLI 通道，效果一样。见 `references/portability.md` 与 `references/hosts.md`。
 
 ## 红线（任何情况下都不破）
 
@@ -36,18 +49,25 @@ agent_created: true
 
 ## 调用方式（先选执行器）
 
-脚本在 `scripts/` 下，**优先用 Python 核心**：一套逻辑，Windows / macOS / Linux 行为一致。
+三种拿法，按手上有什么选，**不要预设某一种存在**：
 
 ```bash
-# 有 python3 时（首选）
+# 1) 只拿到 URL（没有技能目录）：单文件，下载即用
+curl -fsSL https://raw.githubusercontent.com/SiliconNomadLucas/Connect-My-Service/main/dist/cms.py -o /tmp/cms.py
+python3 /tmp/cms.py <子命令> [参数]
+
+# 2) 技能已安装，且有 Python（首选）
 python3 "<skill>/scripts/ecs_ops.py" <子命令> [参数]
 
-# 没有 python3 的 Windows，退回 PowerShell 实现
+# 3) 技能已安装，但没有 Python（Windows）
 powershell -NoProfile -ExecutionPolicy Bypass -File "<skill>\scripts\<script>.ps1" <参数>
 ```
 
 `<skill>` = `~/.workbuddy/skills/aliyun-ecs-onboard`（或技能被安装到的任意目录）。
 POSIX 用户也可以直接用 `scripts/doctor.sh` / `login.sh` / `connect.sh` / `install.sh`，它们只是转发到 `ecs_ops.py`。
+
+**执行器按 `doctor` 的 `runtimes` 选，不要靠猜**：Windows 上常常只有 `python` 没有 `python3`，
+豆包/Codex 的 PATH 里可能两个都没有。`runtimes.current` 永远是当前进程，能跑就说明可用。
 
 **每个入口只输出一行 JSON。按字段判断，不要用正则猜文本。**
 
@@ -68,6 +88,9 @@ python3 ecs_ops.py doctor --workspace "<工作区绝对路径>"
 | `transports` | 可用通道 | 空 = 第 2 步装 CLI |
 | `credential_probe.ok` | **真实 API 调用**的结果 | 唯一可信的凭证判据 |
 | `anchor.exists` | 项目锚点是否已有 | true = 以前接通过 |
+| `runtimes` | 实际可用的 python / powershell / curl / git | 决定用哪个执行器，别假设 `python3` 存在 |
+| `platform.home_writable` | 能否写用户目录 | false = 沙箱禁写（典型是 Codex），凭证存不下来，**下次还得重扫** |
+| `hosts` | 检测到的宿主与技能目录 | 空 = 没装技能，走单文件入口即可 |
 
 `aliyun configure list` 的 `Valid` 列不可信。**只信 `credential_probe`。**
 
@@ -80,13 +103,17 @@ python3 ecs_ops.py fix --region cn-shenzhen
 ### 第 2 步 · 装缺失的组件
 
 ```bash
-# Windows：Workbench CLI + 阿里云 CLI + dsh 插件（插件是可选增强）
-powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\install.ps1" -Components workbench,aliyun,plugin
+# 默认：只装阿里云 CLI。组件按宿主自动推断，别照抄长串参数
+powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\install.ps1"
+# -Components 为空时：aliyun 必装；检测到 dsh 才加 plugin；Workbench 已存在才顺带报告
 
 # macOS / Linux：只装阿里云 CLI（Workbench 客户端没有非 Windows 版）
 bash scripts/install.sh            # brew 或官方 tar 包
 bash scripts/install.sh --dry-run  # 先看会做什么
 ```
+
+**`ok` 只由"必备组件"决定**：`aliyun` 就位且无错误即 `ok:true`。Workbench 与 dsh 插件是
+可选增强，失败写在 `optional_errors`，`optional_ok:false`——**不要因为 `optional_ok:false` 反复重试**。
 
 - **只装缺的**，别无条件重装。
 - 插件是**可选的**：没有 dsh 宿主就不要装，CLI 通道一样能跑完全流程。
@@ -123,14 +150,24 @@ python3 ecs_ops.py login --action cancel   # 收拾残留
 
 `start` 之后：
 
-1. 告诉用户：「浏览器已弹出阿里云扫码登录页，用手机阿里云 App 扫屏幕上的二维码，点确认。」
-2. 浏览器没弹出，就把 `login_url` 交给 `present_files` 在预览面板打开；`qr_path` 存在时把二维码图片也交给用户扫。
-3. 每 3–5 秒 `check` 一次，直到 `state` 变 `ready`（通常 5–20 秒）。`pending` 继续等，`failed` 看 `error`。
+1. 告诉用户：「用手机阿里云 App 扫一下二维码（或打开 `login_url`）并点确认。」
+2. **不要依赖浏览器自动打开**：Claude Code / Codex / Antigravity 通常开不了浏览器。`browser_opened: false` **不是失败**。`qr_path` 一定交给用户（能发图片就发图片，不能就给出路径），`login_url` 一起给。
+3. 每 3–5 秒 `check` 一次，直到 `state` 变 `ready`（通常 5–20 秒）。
+
+**`check` 的语义（2026-12 起）**：先判**流程**，再判**凭证**。流程还活着就一律 `pending`，
+哪怕旧凭证仍然 `ready`——否则 `start --force` 重授权时会误报 ready、把占着 12345 的进程变成孤儿。
+
+| `check` 返回 | 含义 |
+|---|---|
+| `state: pending` | 流程在跑，继续等。**不要**同时再 `start` |
+| `state: ready` | 凭证已落盘，进第 4 步 |
+| `state: failed` | 进程退出但凭证不可用，看 `hint` 后重跑 `start` |
+| `state: idle` | 没有进行中的流程 |
 
 细节：
 
 - 只配置用户**正在用的那个 profile**（doctor 的 `credential.profile`）。OAuth 成功后 CLI 会切换 current profile，别用临时 profile 打乱用户配置。
-- 同一时刻只能跑一个流程（`127.0.0.1:12345` 独占）。残留用 `cancel`。
+- 同一时刻只能跑一个流程（`127.0.0.1:12345` 独占）。`start` 会先清理上次残留的进程；端口仍被别的程序占用时返回 `error_code: port-busy`，让用户结束那个程序，**不要**反复重试。
 - 已经是 `expired` 就别再问用户「要不要登录」，直接 `start`——浏览器有登录态时会自动走完。
 
 ### 第 4 步 · 找到实例并落锚点
@@ -180,11 +217,16 @@ python3 ecs_ops.py connect --workspace "<工作区>" --region cn-shenzhen --inst
 - **Cloud Assistant 输出是 base64** → 不解码会看到乱码。
 - **工具突然消失** → dsh 的 `peerDependencies` 版本门，静默不加载，宿主不报错。
 - **CLI 会撒谎** → Workbench CLI 远端超时时报 `exit_code: 0`（实际 124）；插件已修正，直调 CLI 时别信 0。
+- **技能的目录别照抄** → 豆包是 `.doubao\agent_mode\workspace\.skills`（**不是** `.user_skills`），DSH 是工作区 `.dsh/skills`，Antigravity 只有项目级 `.agents/skills`。跑 `hosts` 或看 `references/hosts.md`，别凭记忆。
+- **装完必须新开会话** → 技能清单在会话开始时注入，当次会话不会热加载。别跟用户说"装好了你试试"，要明确说"新开一个会话"。
+- **Codex 沙箱会吃掉"免扫码"** → 默认禁网、禁写 home：下载会失败，`~/.aliyun/config.json` 也写不进去。让用户批准一次网络，或改用环境变量 AK；`doctor` 的 `platform.home_writable` 会如实报 false。
+- **`discover` 返回 0 台不一定是坏了** → 轻量应用服务器（SWAS）不在 ECS `DescribeInstances` 里，本技能不覆盖。先问用户买的是不是"轻量应用服务器"。
 
 更多见 `references/troubleshooting.md`。
 
 ## 参考资料
 
+- `references/hosts.md` —— 六个宿主的技能目录、沙箱与审批差异、补测清单（**回答"装哪里"只信这张表**）
 - `references/portability.md` —— OS × Agent × 传输 × 凭证的完整矩阵，以及字段契约
 - `references/credentials.md` —— 凭证模式对比、RAM 最小权限策略、撤销与收敛
 - `references/troubleshooting.md` —— 症状 → 原因 → 处置

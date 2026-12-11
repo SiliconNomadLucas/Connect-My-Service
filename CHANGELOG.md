@@ -3,6 +3,56 @@
 本项目的变更记录。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.2.0] - 2026-12-11
+
+把验收标准从"能装上一个技能"改成"**一句话就能连上**"。前一个版本的假设是：用户先 clone、
+再装、再新开会话——而真实反馈是干净机器没有 git、`irm|iex` 因为 `$PSScriptRoot` 为空直接报错、
+豆包的技能目录写错了（`.user_skills` 实际是 `.skills`）、装完当次会话不会热加载。
+
+### Added
+
+- **`dist/cms.py` 单文件构建**（`tools/build_single.py` 生成，约 50 KB）：内嵌 `ecs_ops.py` 与
+  `remote-health.*` 载荷，`curl | python` 即可运行，无需 clone / 解压 / 技能目录 / 新开会话。
+  CI 用 `--check` 阻止产物过期。
+- **`dist/cms.ps1`**：可在 `irm | iex` 下运行（不依赖 `$PSScriptRoot`）；有 Python 就下载单文件执行，
+  没有就回退到仓库内的 `.ps1` 实现并翻译参数。
+- **`AGENT_START.md`**：给 Agent 的可执行契约——三条取用阶梯、四条铁律、判据表、常见死路。
+- **`ecs_ops.py hosts`**：探测六类宿主的技能目录（WorkBuddy / 豆包 / Codex / Claude / DSH / Antigravity），
+  输出 `host/scope/path/exists`。
+- **`ecs_ops.py install-skill`**：按宿主写入技能，内容比对保证幂等；`--host auto` 只写全局目录，
+  项目级目录（`.dsh/skills`、`.agents/skills`）必须显式给工作区。
+- **`references/hosts.md`**：六宿主矩阵，每行标注「实测 日期 · 环境 / 官方文档 · 未实测」，
+  并记录沙箱与审批差异对"第二天免扫码"的影响。
+
+### Changed
+
+- `doctor` 新增 `runtimes`（python3/python/py/powershell/curl/git 实测可用性）、`hosts`、
+  `platform.home_writable`、`version`；执行器按实测选，不再假设 `python3` 存在。
+- `install.ps1`（技能内）的 `ok` 改为"阿里云 CLI 就位且无错误"；Workbench 与 dsh 插件降级为
+  `optional`，另报 `optional_ok`。此前非 dsh 宿主永远 `ok:false`，Agent 会反复重试。
+- `-Components` 默认值改为按宿主推断：`aliyun` 必装，检测到 dsh 才加插件，Workbench 已存在才顺带报告。
+- 根 `install.ps1` / `install.sh` 重写：`$PSScriptRoot` 为空（管道执行）时自动下载仓库压缩包；
+  解压后按 `*/skills/<name>/SKILL.md` 通配定位，**不再硬编码压缩包内层目录名**；自动探测宿主。
+- README / README.en 的快速开始替换为「把这句话发给 Agent」+ 一条命令；删除 `git clone` 前置，
+  修正豆包目录名，补上轻量应用服务器（SWAS）不在覆盖范围的声明。
+
+### Fixed
+
+- **`login check` 会误报 ready 并留下占着 12345 的僵尸进程**：改为先判流程、再判凭证——流程还活着
+  一律 `pending`；流程结束后先清理 state 再判凭证。`start` 会先杀掉上一次残留的进程，并在端口仍
+  被占用时返回 `error_code: port-busy`（不再盲目重试）。
+- `start` 在端口短暂占用时自动重试一次。
+
+### Verified
+
+- 本机（Windows 11 / PowerShell 5.1 / Python 3.13）实测：`dist/cms.py` 单文件 `doctor` 输出完整字段；
+  `cms.ps1` 在 `[scriptblock]::Create()` 模拟的管道执行下跑通。
+- 根 `install.ps1` 自动探测并写入 4 个全局目标：WorkBuddy（更新 13/18 文件）、豆包（新建 18 文件）、
+  `~/.codex/skills`、`~/.agents/skills`；DSH 作为项目级目录被正确跳过。
+- 技能内 `install.ps1 -Components aliyun` 在无 dsh 场景返回 `ok:true, optional_ok:false`。
+- DSH 技能路径由逆向 `dsh-mobile-plugin/lib/mobile/skill-store.js` 确认（工作区 `.dsh/skills`），
+  本机无 dsh CLI，运行时加载未验证。
+
 ## [0.2.1] - 2026-12-10
 
 补上「长期凭证」这条路。0.2.0 默认走 OAuth，但实测 OAuth 的 STS 约 3 小时过期，
